@@ -1,0 +1,114 @@
+---
+name: PDF Cleanup
+description: Clean, rename and tag a folder of PDF/EPUB/MOBI/AZW3 ebooks with accurate metadata (ISBN/ISSN) on copies, with mandatory verification. Use when the user wants an ebook/PDF library renamed, reorganized or metadata-enriched.
+---
+
+# PDF Cleanup
+
+Clean a folder of PDF/EPUB/MOBI/AZW3 files: accurate names from content, accurate
+metadata (including ISBN/ISSN), written to copies, verified before anything is
+reported as done.
+
+You are the runner. You identify, decide, verify and confirm; the scripts only do
+the mechanics.
+
+## Setup
+
+- Python deps: `pip install -r requirements.txt` (pymupdf, pikepdf, ebooklib, lxml, pytest).
+  Check with: `python -c "import fitz, pikepdf, ebooklib, lxml"`.
+- Kindle formats (MOBI/AZW3) need Calibre's `ebook-meta` on PATH. Without it those
+  files are still copied/renamed but their metadata is skipped (logged).
+- Run commands from this skill's base directory (the folder containing SKILL.md),
+  or prefix script paths with that directory. Examples use PowerShell.
+- Conventions (naming, manifest schema, metadata policy): `references/conventions.md`.
+- Self-check: `python -m pytest tests/ -q`.
+
+## Safety rules (never break these)
+
+1. **Copies only.** `apply.py` writes exclusively under `--output`, and refuses an
+   output root inside the source root. Never modify, move or delete source files.
+2. **Human approval gate.** Show the manifest (or its summary) to the human and get
+   approval BEFORE running `apply.py`. No approval, no writes.
+3. **No guessing.** If identity, edition or identifier is uncertain, leave the
+   field empty or route the file to `_REVIEW/`. A wrong ISBN is worse than none.
+4. **Failures stop the report.** If `verify.py` exits non-zero, do not present the
+   batch as done; fix or re-run first and tell the human what failed.
+
+## Phase 1 - Inventory (read-only)
+
+```powershell
+python scripts/inventory.py "<source folder>" -o work\inventory.json
+```
+
+Review the JSON: page counts, existing metadata, first-page text, `error` fields.
+A non-empty `error` means the file could not be read; it will be routed to `_REVIEW/`.
+
+## Phase 2 - Identifiers
+
+```powershell
+python scripts/scan_ids.py work\inventory.json --source "<source folder>" -o work\ids.json
+```
+
+`ids.json` holds ISSN/ISBN printed inside the documents (strict: ISSN must follow
+the literal "ISSN", ISBN must pass the check digit).
+
+**Identifier policy**
+- ISBN: only from the document itself or an authoritative lookup (publisher, ISBN
+  database, library catalogue) matching title AND author. Never derive or invent.
+- ISSN: only when printed in the issue. Magazines have no ISBN.
+- Self-published ebooks often have no ISBN; leave the field empty and say so.
+
+## Phase 3 - Candidate manifest
+
+```powershell
+python scripts/build_manifest.py work\inventory.json -o work\manifest.json
+```
+
+Now curate `manifest.json` yourself: fix names, fill title/author/publisher/date/
+subject/keywords/isbn/issn per entry.
+
+- Books: `Books/<Author> - <Title>.<ext>`; all formats of one book share the base name.
+- Magazines: `Magazines/<Magazine> - <Issue info> (<Country>).pdf`.
+- Replace Windows-forbidden characters (`<>:"/\|?*`) with `-`.
+- Compare every name with the document's first pages/metadata: the filename must
+  describe what the document actually is.
+
+**Ambiguity rules** - stop and ask the human, or route to `_REVIEW/`:
+- regional editions sharing a magazine name (e.g. HWM Malaysia vs Philippines)
+- a filename date contradicting the document text
+- no usable text layer (image-only scan) - flag it; OCR is a separate workflow
+- conflicting author/title between cover and embedded metadata
+
+## Phase 4 - Apply (only after human approval)
+
+```powershell
+python scripts/apply.py work\manifest.json --source "<source folder>" --output "<new folder>" --ebook-meta "<path to ebook-meta.exe>" --log work\apply_log.txt
+```
+
+Use `--dry-run` first on large batches. Any `FAIL` line must be investigated before
+continuing; `SKIP ... kindle metadata` means Calibre was unavailable.
+
+## Phase 5 - Verify (mandatory)
+
+```powershell
+python scripts/verify.py work\manifest.json --source "<source folder>" --output "<new folder>" -o work\verify_report.json
+```
+
+Exit code must be 0. Checks: output exists, PDF opens, page count unchanged, title
+matches the manifest, ISBN/ISSN present when set. On failure: compare the output
+with its original, fix, re-run. Never report success with failing verification.
+
+## Phase 6 - Report and confirm
+
+```powershell
+python scripts/report.py work\manifest.json work\inventory.json work\verify_report.json -o reports\cleanup-report.md
+```
+
+Read `verify_report.json` yourself and confirm the counts. Then tell the human:
+files processed, renames, ISBNs added, anything skipped or routed to `_REVIEW/`,
+and where the report and cleaned files are.
+
+## Future extensions (separate workflows)
+
+OCR for image-only PDFs (OCRmyPDF + Tesseract), deduplication, PDF/A conversion +
+veraPDF validation, archival checksums and backups.

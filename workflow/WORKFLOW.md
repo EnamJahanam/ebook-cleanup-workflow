@@ -1,0 +1,107 @@
+# WORKFLOW - AI playbook for cleaning an ebook/PDF folder
+
+You are the runner. You identify, decide, verify and confirm; the scripts only do
+the mechanics. Work from the `PDF workflow` folder:
+
+```
+cd "PDF workflow"
+```
+
+## Safety rules (never break these)
+
+1. **Copies only.** `apply.py` writes exclusively under `--output`. Never modify,
+   move or delete the source files. Never point `--output` inside the source tree.
+2. **Human approval gate.** Show the manifest (or its summary) to the human and get
+   approval BEFORE running `apply.py`. No approval, no writes.
+3. **No guessing.** If identity, edition or identifier is uncertain, leave the field
+   empty or route the file to `_REVIEW/`. A wrong ISBN is worse than no ISBN.
+4. **Failures stop the report.** If `verify.py` exits non-zero, do not present the
+   batch as done; fix or re-run first, and tell the human what failed.
+
+## Phase 1 - Inventory (read-only)
+
+```powershell
+python scripts/inventory.py "<source folder>" -o work\inventory.json
+```
+
+Review the JSON: page counts, existing metadata, first-page text, `error` fields.
+A non-empty `error` means the file could not be read - it will be routed to
+`_REVIEW/`.
+
+## Phase 2 - Identifiers
+
+```powershell
+python scripts/scan_ids.py work\inventory.json --source "<source folder>" -o work\ids.json
+```
+
+`ids.json` holds ISSN/ISBN values printed inside the documents (strict: ISSN must
+follow the literal "ISSN", ISBN must pass the check digit).
+
+**Identifier policy**
+- ISBN: use it only when it comes from the document itself or an authoritative
+  lookup (publisher, ISBN database, library catalogue) that matches title AND
+  author. Never derive or invent one.
+- ISSN: only when printed in the issue. Magazines have no ISBN.
+- Self-published ebooks often have no ISBN - leave the field empty and say so.
+
+## Phase 3 - Candidate manifest
+
+```powershell
+python scripts/build_manifest.py work\inventory.json -o work\manifest.json
+```
+
+Now **you curate `manifest.json`**: fix names, fill `title`/`author`/`publisher`/
+`date`/`subject`/`keywords`/`isbn`/`issn` for each entry. Rules of thumb:
+
+- Books: `Books/<Author> - <Title>.<ext>` (same base name for every format of the
+  same book).
+- Magazines: `Magazines/<Magazine> - <Issue info> (<Country>).pdf`.
+- Characters Windows forbids (`<>:"/\|?*`) are replaced with `-`.
+- Compare each name with the document's first pages/metadata; the filename must
+  describe what the document actually is.
+
+**Ambiguity rules** - stop and ask the human, or route to `_REVIEW/`:
+
+- regional editions with the same magazine name (e.g. HWM Malaysia vs Philippines)
+- a filename date that contradicts the document text
+- no usable text layer (image-only scan) - flag it; OCR is a separate workflow
+- conflicting author/title between cover and embedded metadata
+
+## Phase 4 - Apply (after human approval)
+
+```powershell
+python scripts/apply.py work\manifest.json --source "<source folder>" --output "<new folder>" --ebook-meta "<path to ebook-meta.exe>" --log work\apply_log.txt
+```
+
+- `--dry-run` first if the batch is large.
+- Kindle formats need Calibre's `ebook-meta`; without it they are copied with
+  `SKIP` log lines (filename still corrected).
+- Any `FAIL` line: investigate that entry before continuing.
+
+## Phase 5 - Verify (mandatory)
+
+```powershell
+python scripts/verify.py work\manifest.json --source "<source folder>" --output "<new folder>" -o work\verify_report.json
+```
+
+Exit code must be 0. It checks: output exists, PDF opens, page count unchanged,
+title matches the manifest, ISBN present when set. On failure: compare the output
+with its original, fix the manifest or the file, re-run. Never report success
+with a failing verification.
+
+## Phase 6 - Report and confirm
+
+```powershell
+python scripts/report.py work\manifest.json work\inventory.json work\verify_report.json -o reports\cleanup-report.md
+```
+
+Read `verify_report.json` yourself and confirm the counts. Then tell the human:
+files processed, renames, ISBNs added, anything skipped or routed to `_REVIEW/`,
+and where the report and cleaned files are.
+
+## Future extensions (separate workflows)
+
+- OCR for image-only PDFs (OCRmyPDF + Tesseract, cloud OCR for hard cases)
+- Deduplication by hash/perceptual similarity
+- PDF/A conversion and validation (veraPDF)
+- Long-term archival: checksums, backup rotation

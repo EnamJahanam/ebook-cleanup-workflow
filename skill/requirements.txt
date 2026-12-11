@@ -1,0 +1,5 @@
+pymupdf
+pikepdf
+ebooklib
+lxml
+pytest
