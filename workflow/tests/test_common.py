@@ -31,6 +31,12 @@ def test_safe_join_rejects_escape(tmp_path):
         safe_join(tmp_path, "..\\..\\evil.pdf")
 
 
+def test_safe_join_normalizes_windows_separators(tmp_path):
+    # a Windows-style manifest path must mean the same on Linux/macOS
+    assert safe_join(tmp_path, "sub\\file.pdf") == tmp_path / "sub" / "file.pdf"
+    assert safe_join(tmp_path, "sub/file.pdf") == tmp_path / "sub" / "file.pdf"
+
+
 def test_md5_file(tmp_path):
     p = tmp_path / "x.bin"
     p.write_bytes(b"abc")

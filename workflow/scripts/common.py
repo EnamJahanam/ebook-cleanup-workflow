@@ -47,8 +47,14 @@ def isbn13(value: str | None) -> str | None:
 
 
 def safe_join(root: Path, rel: str) -> Path:
-    """Join rel under root, refusing any path that escapes root."""
+    """Join rel under root, refusing any path that escapes root.
+
+    Backslashes are normalized to '/' first so Windows-style manifest paths mean
+    the same thing on every platform (on Linux a backslash is a literal filename
+    character, which would otherwise hide a traversal).
+    """
     root_r = Path(root).resolve()
+    rel = str(rel).replace("\\", "/")
     p = (root_r / rel).resolve()
     if p != root_r and root_r not in p.parents:
         raise ValueError(f"path escapes root: {rel!r}")
