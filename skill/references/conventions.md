@@ -18,6 +18,7 @@ PDF workflow/
     dedupe.py      # exact + near-duplicate review list (never deletes)
     scan_ids.py    # extract ISSN/ISBN from PDF text -> ids.json
     lookup_isbn.py # verify an ISBN against Google Books / Open Library (cached)
+    render_pages.py # render pages to PNG for vision-enabled AI reading
     build_manifest.py  # inventory -> candidate manifest.json (AI curates it)
     metadata.py    # format-specific metadata readers/writers (PDF/EPUB/Kindle)
     apply.py       # execute manifest into an output folder (copies only)

@@ -66,6 +66,30 @@ follow the literal "ISSN", ISBN must pass the check digit).
 - ISSN: only when printed in the issue. Magazines have no ISBN.
 - Self-published ebooks often have no ISBN - leave the field empty and say so.
 
+## Phase 3b - Vision rescue (image-only or broken text)
+
+The AI running this workflow is vision-enabled: look at the pages instead of guessing.
+
+```powershell
+# only the pages that have no usable text layer
+python scripts/render_pages.py "<source folder>\file.pdf" --auto -o work\pages
+# or specific pages (cover, index, a sample to check OCR quality)
+python scripts/render_pages.py "<source folder>\file.pdf" --pages 1-3,120 --dpi 200 -o work\pages
+```
+
+Read the generated PNGs with your file-reading tool (it accepts images on
+vision-enabled models), then:
+- identify the document from its cover (title, issue/month, country, author) and
+  fill the manifest;
+- spot-check any machine OCR text against the rendered page before trusting it;
+- for short documents, transcribe the pages yourself and save the text as a
+  sidecar `<name>.txt` next to the output;
+- record per page what you read, and flag pages you cannot read (blur, crop,
+  handwriting).
+
+Rules: never invent text you cannot see; 150 dpi is enough to read, raise it to
+300 for small print; rendered images stay under `work\`, never in the output library.
+
 ## Phase 4 - Candidate manifest
 
 ```powershell
@@ -145,7 +169,8 @@ and where the report and cleaned files are.
 
 ## Future extensions (separate workflows)
 
-- OCR for image-only PDFs (OCRmyPDF + Tesseract, cloud OCR for hard cases)
+- Machine OCR for image-only PDFs (OCRmyPDF + Tesseract, cloud OCR for hard cases)
+  to make them searchable, on top of the vision rescue
 - Perceptual-similarity dedup (cover hashes) on top of dedupe.py
 - PDF/A conversion and validation (veraPDF)
 - Long-term archival: checksums, backup rotation
