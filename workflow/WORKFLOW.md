@@ -47,6 +47,15 @@ python scripts/scan_ids.py work\inventory.json --source "<source folder>" -o wor
 `ids.json` holds ISSN/ISBN values printed inside the documents (strict: ISSN must
 follow the literal "ISSN", ISBN must pass the check digit).
 
+**Web access check** (before any online lookup)
+- Prefer the session's own web tools: Exa or Firecrawl if this device provides
+  them, otherwise the built-in web search.
+- If none of those exist, try `lookup_isbn.py` (plain HTTPS to Google Books /
+  Open Library).
+- If there is no network path at all, advise the human that Exa or Firecrawl
+  (or web search) should be installed/configured for identifier lookups, and
+  continue with document-only identifiers - never guess.
+
 **Identifier policy**
 - ISBN: use it only when it comes from the document itself or an authoritative
   lookup (publisher, ISBN database, library catalogue) that matches title AND
