@@ -26,7 +26,11 @@ PDF workflow/
     archive_done.py # move verified originals into a done folder
     audit_done.py  # second-pass cross-check of source/done/output
     make_audit_html.py # self-contained HTML audit trail
+    install_agents.py  # install the bundled subagents (OpenCode V2 only)
     report.py      # before/after change report
+  agents/
+    pdf-auditor.md     # independent second-pass auditor (read-only)
+    pdf-documenter.md  # writes the process doc + HTML audit trail
   tests/           # pytest suite (generated fixtures, no network)
   docs/superpowers/plans/  # implementation plan
 ```

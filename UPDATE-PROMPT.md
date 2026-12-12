@@ -15,7 +15,8 @@ You are updating my `pdf-cleanup` skill on this machine from my private GitHub r
    - If an `opencode.jsonc` has a `skills` entry pointing into the clone, there is nothing to copy - continue.
 5. Back up the installed copy ONCE to `pdf-cleanup.bak` (a single fixed name, overwritten each time - never create dated backups). Then replace its contents with the clone's `skill/` folder. Discard any local patches in the installed copy - the repo version is canonical (the Linux `safe_join` fix is already merged).
 6. Refresh dependencies: `pip install -r <skill-dir>/requirements.txt` and tell me if any package changed.
-7. Verify: run `python -m pytest tests/ -q` inside the skill directory. Expect **74 passed**. If it fails, stop, restore `pdf-cleanup.bak` and report. If it passes, delete `pdf-cleanup.bak` so no stale backup remains (the git history is the long-term backup).
+6b. If OpenCode V2 is in use, install the bundled subagents: `python <skill-dir>/scripts/install_agents.py --target <agents dir>` (project `.opencode/agents` or global `~/.config/opencode/agents`). The script checks the version itself and skips on V1.
+7. Verify: run `python -m pytest tests/ -q` inside the skill directory. Expect **80 passed**. If it fails, stop, restore `pdf-cleanup.bak` and report. If it passes, delete `pdf-cleanup.bak` so no stale backup remains (the git history is the long-term backup).
 8. Reload OpenCode (`/reload`, or restart it) and confirm `pdf-cleanup` is listed as available.
 9. Report back: old -> new commit, what was replaced (or that only `git pull` was needed), the test result, and anything skipped. Do not modify anything else on this machine.
 

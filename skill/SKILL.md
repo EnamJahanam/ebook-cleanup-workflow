@@ -18,6 +18,10 @@ the mechanics.
   Check with: `python -c "import fitz, pikepdf, ebooklib, lxml"`.
 - Kindle formats (MOBI/AZW3) need Calibre's `ebook-meta` on PATH. Without it those
   files are still copied/renamed but their metadata is skipped (logged).
+- Subagents (OpenCode V2 only): `python scripts/install_agents.py --target <agents dir>`
+  installs `pdf-auditor` and `pdf-documenter`. It checks `opencode --version` first
+  and skips on V1, because the agent files use the V2 markdown format. Project:
+  `<project>/.opencode/agents`; global: `~/.config/opencode/agents`.
 - Run commands from this skill's base directory (the folder containing SKILL.md),
   or prefix script paths with that directory. Examples use PowerShell.
 - Conventions (naming, manifest schema, metadata policy): `references/conventions.md`.
@@ -182,8 +186,9 @@ manifest files still sitting in the source folder, outputs missing from the clea
 folder, entries that never verified, and ebook files in the source that were never
 processed at all. `orphan_done` (old done files from earlier runs) is informational.
 
-Then have a **fresh agent** double-check the result - dispatch a subagent if the
-harness supports it, otherwise re-read everything yourself with fresh eyes:
+Then have a **fresh agent** double-check the result - dispatch the `pdf-auditor`
+agent if it is installed (or any fresh subagent), otherwise re-read everything
+yourself with fresh eyes:
 - give it `audit.json`, `manifest.json` and a folder listing;
 - it must independently confirm the counts and spot-check at least 5 random
   archived files (open them, compare cover/content with the manifest name);
@@ -192,8 +197,9 @@ Do not let it see your reasoning - it must re-derive from the files.
 
 ## Phase 8b - Process documentation and HTML audit trail (independent agent)
 
-Dispatch a **fresh agent** (subagent if available) to document the run - it must work
-only from the work files, not from your recollection:
+Dispatch a **fresh agent** - the `pdf-documenter` agent if it is installed (or any
+fresh subagent) - to document the run. It must work only from the work files, not
+from your recollection:
 
 1. It writes `reports\process-YYYY-MM-DD.md`: what was processed, the naming and
    identifier decisions, anything skipped or routed to `_REVIEW/`, and the audit outcome.
