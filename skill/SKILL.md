@@ -25,8 +25,10 @@ the mechanics.
 
 ## Safety rules (never break these)
 
-1. **Copies only.** `apply.py` writes exclusively under `--output`, and refuses an
-   output root inside the source root. Never modify, move or delete source files.
+1. **Copies only while processing.** `apply.py` writes exclusively under `--output`, and refuses an
+   output root inside the source root. Never modify, move or delete source files
+   *during processing*. The one sanctioned move is the post-verification archive
+   (Phase 7): originals that verified OK go into the done folder - moved, never deleted.
 2. **Human approval gate.** Show the manifest (or its summary) to the human and get
    approval BEFORE running `apply.py`. No approval, no writes.
 3. **No guessing.** If identity, edition or identifier is uncertain, leave the
@@ -165,6 +167,9 @@ python scripts/archive_done.py work\manifest.json work\verify_report.json --sour
 Review the `MOVE` list, then run it again without `--dry-run`. Only files that
 verified OK are moved, the done folder is created if missing, the original
 structure is preserved inside it, and nothing is overwritten or deleted.
+This is part of the standard workflow, not an optional extra: after a clean
+verification, always archive unless the human explicitly says to leave the
+originals in place.
 
 ## Phase 7b - Second-pass audit (independent agent)
 
