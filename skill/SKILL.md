@@ -88,7 +88,9 @@ the literal "ISSN", ISBN must pass the check digit).
 
 ## Phase 3b - Vision rescue (image-only or broken text)
 
-The AI running this workflow is vision-enabled: look at the pages instead of guessing.
+You are vision-enabled: you see images natively. The file-reading tool is only the
+delivery mechanism - you are the one who looks at and analyses the page. Do not run
+OCR on something you can see.
 
 ```powershell
 # only the pages that have no usable text layer
@@ -97,8 +99,7 @@ python scripts/render_pages.py "<source folder>\file.pdf" --auto -o work\pages
 python scripts/render_pages.py "<source folder>\file.pdf" --pages 1-3,120 --dpi 200 -o work\pages
 ```
 
-Read the generated PNGs with your file-reading tool (it accepts images on
-vision-enabled models), then:
+Read the generated PNGs directly with your file-reading tool, then:
 - identify the document from its cover (title, issue/month, country, author) and
   fill the manifest;
 - spot-check any machine OCR text against the rendered page before trusting it;
@@ -106,6 +107,14 @@ vision-enabled models), then:
   sidecar `<name>.txt` next to the output;
 - record per page what you read, and flag pages you cannot read (blur, crop,
   handwriting).
+
+**Honesty check:** before relying on vision, confirm one rendered page arrives as
+actual image content you can perceive. If the tool returns base64 text or JSON
+instead, you cannot see it in this session - do not guess and never invent a title.
+In that case: say so, try machine OCR if it is installed (OCRmyPDF/Tesseract,
+PaddleOCR, or cloud OCR if configured), and otherwise mark the file
+`unverified image-only` in the manifest and the final report, and ask the human
+for the cover text.
 
 Rules: never invent text you cannot see; 150 dpi is enough to read, raise it to
 300 for small print; rendered images stay under `work\`, never in the output library.
