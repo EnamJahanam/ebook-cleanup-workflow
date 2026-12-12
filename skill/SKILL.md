@@ -109,12 +109,13 @@ Read the generated PNGs directly with your file-reading tool, then:
   handwriting).
 
 **Honesty check:** before relying on vision, confirm one rendered page arrives as
-actual image content you can perceive. If the tool returns base64 text or JSON
-instead, you cannot see it in this session - do not guess and never invent a title.
-In that case: say so, try machine OCR if it is installed (OCRmyPDF/Tesseract,
-PaddleOCR, or cloud OCR if configured), and otherwise mark the file
-`unverified image-only` in the manifest and the final report, and ask the human
-for the cover text.
+actual image content you can perceive (an image content part - a `data:` URI
+delivered as an image is fine, the provider decodes it). If the image arrives as
+plain text/base64 inside a JSON string instead, you cannot see it in this session
+- do not guess and never invent a title. In that case: say so, try machine OCR if
+it is installed (OCRmyPDF/Tesseract, PaddleOCR, or cloud OCR if configured), and
+otherwise mark the file `unverified image-only` in the manifest and the final
+report, and ask the human for the cover text.
 
 Rules: never invent text you cannot see; 150 dpi is enough to read, raise it to
 300 for small print; rendered images stay under `work\`, never in the output library.
