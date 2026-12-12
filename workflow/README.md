@@ -17,6 +17,7 @@ PDF workflow/
     inventory.py   # scan a folder -> inventory.json
     dedupe.py      # exact + near-duplicate review list (never deletes)
     scan_ids.py    # extract ISSN/ISBN from PDF text -> ids.json
+    lookup_isbn.py # verify an ISBN against Google Books / Open Library (cached)
     build_manifest.py  # inventory -> candidate manifest.json (AI curates it)
     metadata.py    # format-specific metadata readers/writers (PDF/EPUB/Kindle)
     apply.py       # execute manifest into an output folder (copies only)

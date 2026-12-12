@@ -50,7 +50,10 @@ follow the literal "ISSN", ISBN must pass the check digit).
 **Identifier policy**
 - ISBN: use it only when it comes from the document itself or an authoritative
   lookup (publisher, ISBN database, library catalogue) that matches title AND
-  author. Never derive or invent one.
+  author. Never derive or invent one. Use
+  `python scripts/lookup_isbn.py <isbn> -o work\lookups.json --cache work\isbn_cache.json`
+  to check an ISBN against Google Books / Open Library; reject any hit whose
+  title or author contradicts the document.
 - ISSN: only when printed in the issue. Magazines have no ISBN.
 - Self-published ebooks often have no ISBN - leave the field empty and say so.
 
