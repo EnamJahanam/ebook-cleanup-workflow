@@ -111,6 +111,16 @@ title matches the manifest, ISBN present when set. On failure: compare the outpu
 with its original, fix the manifest or the file, re-run. Never report success
 with a failing verification.
 
+### Archive originals (only after verification passes)
+
+```powershell
+python scripts/archive_done.py work\manifest.json work\verify_report.json --source "<source folder>" --done "<done folder>" --dry-run
+```
+
+Review the `MOVE` list, then run it again without `--dry-run`. Only files that
+verified OK are moved, the done folder is created if missing, the original
+structure is preserved inside it, and nothing is overwritten or deleted.
+
 ## Phase 8 - Report and confirm
 
 ```powershell

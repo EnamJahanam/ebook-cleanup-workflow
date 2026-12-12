@@ -21,6 +21,7 @@ PDF workflow/
     metadata.py    # format-specific metadata readers/writers (PDF/EPUB/Kindle)
     apply.py       # execute manifest into an output folder (copies only)
     verify.py      # check outputs against originals + manifest
+    archive_done.py # move verified originals into a done folder
     report.py      # before/after change report
   tests/           # pytest suite (generated fixtures, no network)
   docs/superpowers/plans/  # implementation plan
