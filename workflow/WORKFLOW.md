@@ -176,6 +176,22 @@ harness supports it, otherwise re-read everything yourself with fresh eyes:
 - any discrepancy it finds comes back to you for a fix and a re-run.
 Do not let it see your reasoning - it must re-derive from the files.
 
+## Phase 8b - Process documentation and HTML audit trail (independent agent)
+
+Dispatch a **fresh agent** (subagent if available) to document the run - it must work
+only from the work files, not from your recollection:
+
+1. It writes `reports\process-YYYY-MM-DD.md`: what was processed, the naming and
+   identifier decisions, anything skipped or routed to `_REVIEW/`, and the audit outcome.
+2. It generates the HTML audit trail:
+   ```powershell
+   python scripts/make_audit_html.py work\manifest.json work\inventory.json work\verify_report.json work\audit.json -o reports\audit-trail-YYYY-MM-DD.html
+   ```
+3. It reads the HTML back and checks: row counts match the manifest, failures are
+   visible, escaped titles are intact. It reports what it confirmed.
+
+The HTML is self-contained (inline CSS, no JS, no external assets) - safe to archive or share.
+
 ## Phase 8 - Report and confirm
 
 ```powershell

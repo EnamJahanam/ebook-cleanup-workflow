@@ -25,6 +25,7 @@ PDF workflow/
     verify.py      # check outputs against originals + manifest
     archive_done.py # move verified originals into a done folder
     audit_done.py  # second-pass cross-check of source/done/output
+    make_audit_html.py # self-contained HTML audit trail
     report.py      # before/after change report
   tests/           # pytest suite (generated fixtures, no network)
   docs/superpowers/plans/  # implementation plan
