@@ -28,6 +28,17 @@ Review the JSON: page counts, existing metadata, first-page text, `error` fields
 A non-empty `error` means the file could not be read - it will be routed to
 `_REVIEW/`.
 
+## Phase 1b - Duplicates (recommended, read-only)
+
+```powershell
+python scripts/dedupe.py work\inventory.json -o work\dedupe_report.json --csv work\dedupe_review.csv
+```
+
+Review the CSV: `exact` groups are byte-identical (keep one); `near` groups share a
+title key (confirm they are the same work before deciding - page-count warnings
+mean different editions). Never delete: move losers to `_DUPLICATES-for-review\`
+and tell the human which file was kept and why.
+
 ## Phase 2 - Identifiers
 
 ```powershell
@@ -102,6 +113,6 @@ and where the report and cleaned files are.
 ## Future extensions (separate workflows)
 
 - OCR for image-only PDFs (OCRmyPDF + Tesseract, cloud OCR for hard cases)
-- Deduplication by hash/perceptual similarity
+- Perceptual-similarity dedup (cover hashes) on top of dedupe.py
 - PDF/A conversion and validation (veraPDF)
 - Long-term archival: checksums, backup rotation

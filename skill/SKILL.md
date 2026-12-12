@@ -43,6 +43,17 @@ python scripts/inventory.py "<source folder>" -o work\inventory.json
 Review the JSON: page counts, existing metadata, first-page text, `error` fields.
 A non-empty `error` means the file could not be read; it will be routed to `_REVIEW/`.
 
+## Phase 1b - Duplicates (recommended, read-only)
+
+```powershell
+python scripts/dedupe.py work\inventory.json -o work\dedupe_report.json --csv work\dedupe_review.csv
+```
+
+Review the CSV: `exact` groups are byte-identical (keep one); `near` groups share a
+title key (confirm they are the same work before deciding - page-count warnings
+mean different editions). Never delete: move losers to `_DUPLICATES-for-review\`
+and tell the human which file was kept and why.
+
 ## Phase 2 - Identifiers
 
 ```powershell
@@ -110,5 +121,5 @@ and where the report and cleaned files are.
 
 ## Future extensions (separate workflows)
 
-OCR for image-only PDFs (OCRmyPDF + Tesseract), deduplication, PDF/A conversion +
-veraPDF validation, archival checksums and backups.
+OCR for image-only PDFs (OCRmyPDF + Tesseract), perceptual-similarity dedup
+(cover hashes), PDF/A conversion + veraPDF validation, archival checksums and backups.

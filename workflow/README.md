@@ -15,6 +15,7 @@ PDF workflow/
   scripts/
     common.py      # shared constants/helpers (paths, json, hashing, ISBN, safe paths)
     inventory.py   # scan a folder -> inventory.json
+    dedupe.py      # exact + near-duplicate review list (never deletes)
     scan_ids.py    # extract ISSN/ISBN from PDF text -> ids.json
     build_manifest.py  # inventory -> candidate manifest.json (AI curates it)
     metadata.py    # format-specific metadata readers/writers (PDF/EPUB/Kindle)
