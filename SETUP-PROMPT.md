@@ -14,7 +14,7 @@ You are setting up my `pdf-cleanup` skill from my private GitHub repo `EnamJahan
    Keep the folder name `pdf-cleanup`.
 4. Install the Python dependencies: `pip install -r <skill-dir>/requirements.txt` (pymupdf, pikepdf, ebooklib, lxml, pytest).
 5. Optional, only if I want MOBI/AZW3 metadata support: install Calibre (`winget install calibre.calibre` on Windows, or the official installer for my OS) and confirm `ebook-meta --version` works.
-6. Verify the install: run `python -m pytest tests/ -q` inside the skill directory and confirm 55 tests pass. Then confirm OpenCode lists the `pdf-cleanup` skill (reload or restart OpenCode if needed).
+6. Verify the install: run `python -m pytest tests/ -q` inside the skill directory and confirm 74 tests pass. Then confirm OpenCode lists the `pdf-cleanup` skill (reload or restart OpenCode if needed).
 7. Report back: where the skill was installed, whether the tests passed, whether Calibre/ebook-meta was found. Do not install or modify anything else on this machine.
 
 ---
