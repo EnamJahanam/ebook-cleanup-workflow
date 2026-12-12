@@ -157,6 +157,25 @@ Review the `MOVE` list, then run it again without `--dry-run`. Only files that
 verified OK are moved, the done folder is created if missing, the original
 structure is preserved inside it, and nothing is overwritten or deleted.
 
+## Phase 7b - Second-pass audit (independent agent)
+
+```powershell
+python scripts/audit_done.py work\manifest.json work\verify_report.json --source "<source folder>" --done "<done folder>" --output "<new folder>" -o work\audit.json
+```
+
+It cross-checks the three folders and flags: manifest files missing from `done\`,
+manifest files still sitting in the source folder, outputs missing from the cleaned
+folder, entries that never verified, and ebook files in the source that were never
+processed at all. `orphan_done` (old done files from earlier runs) is informational.
+
+Then have a **fresh agent** double-check the result - dispatch a subagent if the
+harness supports it, otherwise re-read everything yourself with fresh eyes:
+- give it `audit.json`, `manifest.json` and a folder listing;
+- it must independently confirm the counts and spot-check at least 5 random
+  archived files (open them, compare cover/content with the manifest name);
+- any discrepancy it finds comes back to you for a fix and a re-run.
+Do not let it see your reasoning - it must re-derive from the files.
+
 ## Phase 8 - Report and confirm
 
 ```powershell
