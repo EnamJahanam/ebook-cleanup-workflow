@@ -44,3 +44,14 @@ def test_render_pages_auto_and_range_guard(tmp_path):
     written = render_pages(p, None, out, dpi=50, auto=True)
     assert len(written) == 2                       # only pages 2 and 3
     assert render_pages(p, [99], out, dpi=50) == []  # out of range ignored
+
+
+def test_auto_respects_limit(tmp_path):
+    p = tmp_path / "many.pdf"
+    doc = fitz.open()
+    for _ in range(5):
+        doc.new_page()
+    doc.save(p)
+    doc.close()
+    written = render_pages(p, None, tmp_path / "out", dpi=50, auto=True, limit=2)
+    assert len(written) == 2                       # never renders the whole document

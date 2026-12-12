@@ -47,12 +47,13 @@ def pages_needing_attention(doc, threshold: float = BAD_RATIO) -> list[int]:
 
 
 def render_pages(src: Path, pages: list[int] | None, out_dir: Path,
-                 dpi: int = 150, auto: bool = False) -> list[Path]:
+                 dpi: int = 150, auto: bool = False, limit: int = 10) -> list[Path]:
     src = Path(src)
     doc = fitz.open(src)
     try:
         if auto or not pages:
-            pages = pages_needing_attention(doc) or [1]
+            # identification only: a handful of pages (cover/title/imprint), never the whole document
+            pages = pages_needing_attention(doc)[:limit] or [1]
         written = []
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -73,10 +74,11 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--output", type=Path, required=True)
     ap.add_argument("--pages", default="", help="1-based page spec, e.g. 1-5,9")
     ap.add_argument("--auto", action="store_true", help="only pages without a usable text layer")
+    ap.add_argument("--limit", type=int, default=10, help="max pages rendered with --auto (default 10)")
     ap.add_argument("--dpi", type=int, default=150)
     args = ap.parse_args(argv)
     pages = None if args.auto else parse_page_spec(args.pages)
-    written = render_pages(args.pdf, pages, args.output, args.dpi, args.auto)
+    written = render_pages(args.pdf, pages, args.output, args.dpi, args.auto, args.limit)
     print("\n".join(str(p) for p in written))
     print(f"{len(written)} pages rendered -> {args.output}")
     return 0 if written else 1

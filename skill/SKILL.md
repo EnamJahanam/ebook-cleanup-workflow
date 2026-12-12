@@ -92,6 +92,11 @@ You are vision-enabled: you see images natively. The file-reading tool is only t
 delivery mechanism - you are the one who looks at and analyses the page. Do not run
 OCR on something you can see.
 
+This is identification, not full reading: the goal is an accurate name and metadata,
+so render only the cover, title page and imprint/copyright page (where ISBN/ISSN
+live) - a handful of pages, never the whole document. `--auto` is capped by
+`--limit` (default 10).
+
 ```powershell
 # only the pages that have no usable text layer
 python scripts/render_pages.py "<source folder>\file.pdf" --auto -o work\pages
@@ -103,8 +108,8 @@ Read the generated PNGs directly with your file-reading tool, then:
 - identify the document from its cover (title, issue/month, country, author) and
   fill the manifest;
 - spot-check any machine OCR text against the rendered page before trusting it;
-- for short documents, transcribe the pages yourself and save the text as a
-  sidecar `<name>.txt` next to the output;
+- for a short document the human explicitly wants transcribed, do it as a separate
+  task and save the text as a sidecar - it is not part of metadata work;
 - record per page what you read, and flag pages you cannot read (blur, crop,
   handwriting).
 
