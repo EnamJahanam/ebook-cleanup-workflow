@@ -6,7 +6,7 @@ import csv
 import re
 from pathlib import Path
 
-from common import load_json, save_json
+from common import isbn13, load_json, save_json
 
 
 def _norm(s: str) -> str:
@@ -15,13 +15,6 @@ def _norm(s: str) -> str:
     s = re.sub(r"[^a-z0-9]+", " ", s)
     s = re.sub(r"\b(the|a|an)\b", " ", s)
     return re.sub(r"\s+", " ", s).strip()
-
-
-def _title_key(it: dict) -> str:
-    title = ((it.get("meta") or {}).get("title") or "").strip()
-    if len(title) < 3:  # junk metadata like "Final" - fall back to the filename
-        title = Path(it["path"]).stem
-    return _norm(title)
 
 
 def _text_quality(it: dict) -> int:
@@ -37,35 +30,76 @@ def _score(it: dict) -> tuple:
     return (_text_quality(it), it.get("pages") or 0, it.get("size") or 0)
 
 
-def find_duplicates(inventory: list[dict]) -> dict:
+def _find(parent: dict, x: int) -> int:
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+def _union(parent: dict, a: int, b: int) -> None:
+    ra, rb = _find(parent, a), _find(parent, b)
+    if ra != rb:
+        parent[rb] = ra
+
+
+def find_duplicates(inventory: list[dict], manifest: list[dict] | None = None) -> dict:
     exact: dict[str, list[str]] = {}
     for it in inventory:
         if it.get("md5"):
             exact.setdefault(it["md5"], []).append(it["path"])
     exact_groups = sorted(sorted(v) for v in exact.values() if len(v) > 1)
 
-    by_key: dict[str, list[dict]] = {}
+    curated = {m["src"]: m for m in (manifest or []) if m.get("src")}
+    items = []
     for it in inventory:
-        by_key.setdefault(_title_key(it), []).append(it)
+        m = curated.get(it["path"], {})
+        title = m.get("title") or ((it.get("meta") or {}).get("title") or "")
+        author = m.get("author") or ""
+        key = _norm(f"{title} {author}") if len(title) >= 3 else _norm(Path(it["path"]).stem)
+        items.append({"it": it, "key": key, "isbn": isbn13(m.get("isbn"))})
+
+    parent = {i: i for i in range(len(items))}
+    by_key: dict[str, list[int]] = {}
+    by_isbn: dict[str, list[int]] = {}
+    for i, item in enumerate(items):
+        if item["key"]:
+            by_key.setdefault(item["key"], []).append(i)
+        if item["isbn"]:
+            by_isbn.setdefault(item["isbn"], []).append(i)
+    for idxs in list(by_key.values()) + list(by_isbn.values()):
+        for j in idxs[1:]:
+            _union(parent, idxs[0], j)
+
+    groups: dict[int, list[dict]] = {}
+    for i in range(len(items)):
+        groups.setdefault(_find(parent, i), []).append(items[i]["it"])
 
     near = []
-    for key, group in sorted(by_key.items()):
-        if len(group) < 2 or len({it.get("md5") for it in group}) < 2:
+    for members in groups.values():
+        # one representative per md5: exact duplicates are already in their own list
+        seen_md5, unique = set(), []
+        for it in members:
+            if it.get("md5") not in seen_md5:
+                seen_md5.add(it.get("md5"))
+                unique.append(it)
+        if len(unique) < 2:
             continue
-        pages = [it.get("pages") for it in group if it.get("pages")]
+        pages = [it.get("pages") for it in unique if it.get("pages")]
         ratio = (max(pages) / min(pages)) if pages else 1.0
-        best = max(group, key=_score)
+        best = max(unique, key=_score)
         reason = "best text layer, then page count, then size"
         if ratio > 1.1:
             reason += f" - WARNING: page counts differ ({min(pages)}-{max(pages)}), probably different editions/issues"
         near.append({
-            "key": key,
-            "files": [it["path"] for it in group],
+            "key": _norm(Path(unique[0]["path"]).stem),
+            "files": sorted(it["path"] for it in unique),
             "suggested_keep": best["path"],
             "reason": reason,
             "details": [{"path": it["path"], "pages": it.get("pages"), "size": it.get("size"),
-                         "text_quality": _text_quality(it)} for it in group],
+                         "text_quality": _text_quality(it)} for it in unique],
         })
+    near.sort(key=lambda g: g["files"])
     return {"exact_duplicates": exact_groups, "near_duplicates": near}
 
 
@@ -86,10 +120,13 @@ def write_review_csv(result: dict, path: Path) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("inventory", type=Path)
+    ap.add_argument("--manifest", type=Path, default=None,
+                    help="curated manifest: improves near-duplicate matching (titles, authors, ISBNs)")
     ap.add_argument("-o", "--output", type=Path, default=Path("dedupe_report.json"))
     ap.add_argument("--csv", type=Path, default=Path("dedupe_review.csv"))
     args = ap.parse_args(argv)
-    result = find_duplicates(load_json(args.inventory))
+    manifest = load_json(args.manifest) if args.manifest else None
+    result = find_duplicates(load_json(args.inventory), manifest)
     save_json(result, args.output)
     write_review_csv(result, args.csv)
     print(f"{len(result['exact_duplicates'])} exact groups, "

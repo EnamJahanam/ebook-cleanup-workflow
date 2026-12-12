@@ -28,18 +28,17 @@ Review the JSON: page counts, existing metadata, first-page text, `error` fields
 A non-empty `error` means the file could not be read - it will be routed to
 `_REVIEW/`.
 
-## Phase 1b - Duplicates (recommended, read-only)
+## Phase 2 - Exact duplicates (hash only)
 
 ```powershell
-python scripts/dedupe.py work\inventory.json -o work\dedupe_report.json --csv work\dedupe_review.csv
+python scripts/dedupe.py work\inventory.json -o work\dedupe_exact.json --csv work\dedupe_exact.csv
 ```
 
-Review the CSV: `exact` groups are byte-identical (keep one); `near` groups share a
-title key (confirm they are the same work before deciding - page-count warnings
-mean different editions). Never delete: move losers to `_DUPLICATES-for-review\`
-and tell the human which file was kept and why.
+Only the `exact` groups matter at this stage: byte-identical files - keep one and move
+the losers to `_DUPLICATES-for-review\` (never delete). Ignore the `near` groups for
+now; they are re-run in Phase 5 with curated metadata. Tell the human which file was kept.
 
-## Phase 2 - Identifiers
+## Phase 3 - Identifiers
 
 ```powershell
 python scripts/scan_ids.py work\inventory.json --source "<source folder>" -o work\ids.json
@@ -55,7 +54,7 @@ follow the literal "ISSN", ISBN must pass the check digit).
 - ISSN: only when printed in the issue. Magazines have no ISBN.
 - Self-published ebooks often have no ISBN - leave the field empty and say so.
 
-## Phase 3 - Candidate manifest
+## Phase 4 - Candidate manifest
 
 ```powershell
 python scripts/build_manifest.py work\inventory.json -o work\manifest.json
@@ -78,7 +77,19 @@ Now **you curate `manifest.json`**: fix names, fill `title`/`author`/`publisher`
 - no usable text layer (image-only scan) - flag it; OCR is a separate workflow
 - conflicting author/title between cover and embedded metadata
 
-## Phase 4 - Apply (after human approval)
+## Phase 5 - Near-duplicate review (after the manifest)
+
+```powershell
+python scripts/dedupe.py work\inventory.json --manifest work\manifest.json -o work\dedupe_near.json --csv work\dedupe_near.csv
+```
+
+Titles, authors and ISBNs are curated now, so `near` groups are trustworthy candidates
+(same ISBN, or same normalized title+author). Decide per group: keep every format of one
+book, keep the best copy of one edition, move the rest to `_DUPLICATES-for-review\`.
+A page-count WARNING means different editions/issues - never merge those without reading
+them first.
+
+## Phase 6 - Apply (after human approval)
 
 ```powershell
 python scripts/apply.py work\manifest.json --source "<source folder>" --output "<new folder>" --ebook-meta "<path to ebook-meta.exe>" --log work\apply_log.txt
@@ -89,7 +100,7 @@ python scripts/apply.py work\manifest.json --source "<source folder>" --output "
   `SKIP` log lines (filename still corrected).
 - Any `FAIL` line: investigate that entry before continuing.
 
-## Phase 5 - Verify (mandatory)
+## Phase 7 - Verify (mandatory)
 
 ```powershell
 python scripts/verify.py work\manifest.json --source "<source folder>" --output "<new folder>" -o work\verify_report.json
@@ -100,7 +111,7 @@ title matches the manifest, ISBN present when set. On failure: compare the outpu
 with its original, fix the manifest or the file, re-run. Never report success
 with a failing verification.
 
-## Phase 6 - Report and confirm
+## Phase 8 - Report and confirm
 
 ```powershell
 python scripts/report.py work\manifest.json work\inventory.json work\verify_report.json -o reports\cleanup-report.md
