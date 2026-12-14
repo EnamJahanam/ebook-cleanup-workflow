@@ -415,3 +415,138 @@ def test_refresh_before_first_audit(tmp_path):
     for _ in range(2):
         call(make_audit_html, r.man, r.inv, r.rep, r.audit, "-o", target)
         assert "Re-audit required" in target.read_text(encoding="utf-8")
+
+
+def test_r11_failed_check_records_both_hashes(tmp_path):
+    from common import sha256_file
+    r = Run(tmp_path, "changed")
+    r.publish()
+    expected = load_json(r.rep)[0]["output_sha256"]
+    r.dst.write_bytes(b"unexpected content")
+    call(verify, r.man, expect=1)
+    row, = load_json(r.rep)
+    assert row["output_sha256"] == expected
+    assert row["observed_output_sha256"] == sha256_file(r.dst) != expected
+    assert row["observed_source_sha256"] == row["source_sha256"]
+    assert not row["ok"]
+    call(archive_done, r.man, r.rep, expect=1)
+    assert r.src.read_bytes() == r.orig
+
+
+def r11_operations(r):
+    return [load_json(path)["operation"] for path in sorted((r.run / "events").glob("*.json"))]
+
+
+def r11_reports(r, row):
+    import make_audit_html
+    manifest, inventory = load_json(r.man), load_json(r.inv)
+    return report.build_report(manifest, inventory, [row]), make_audit_html.render_html(
+        manifest, inventory, [row], None, generated_at="fixed")
+
+
+def r11_rebuild_keeps(r):
+    before = load_json(r.rep)
+    assert r.recover("rebuild-report")[0] == 0
+    assert load_json(r.rep) == before
+
+
+def test_r11_source_and_output_changed_together(tmp_path):
+    from common import sha256_file
+    r = Run(tmp_path, "both")
+    r.publish()
+    expected = load_json(r.rep)[0]
+    r.src.write_bytes(b"new source")
+    r.dst.write_bytes(b"new output")
+    call(verify, r.man, expect=1)
+    row, = load_json(r.rep)
+    assert (row["source_sha256"], row["output_sha256"]) == (expected["source_sha256"], expected["output_sha256"])
+    assert (row["observed_source_sha256"], row["observed_output_sha256"]) == (
+        sha256_file(r.src), sha256_file(r.dst))
+    assert row["observation_errors"] == [] and "publication_sequence" not in row
+    markdown, page = r11_reports(r, row)
+    for side, path in (("source", r.src), ("output", r.dst)):
+        detail = f"{side} expected {row[side + '_sha256']}, observed {sha256_file(path)}"
+        assert detail in markdown and detail in page
+    r11_rebuild_keeps(r)
+
+
+def test_r11_removed_output_is_a_null_observation_with_its_path(tmp_path):
+    import html
+    r = Run(tmp_path, "A & B")
+    r.publish()
+    r.dst.unlink()
+    call(verify, r.man, expect=1)
+    row, = load_json(r.rep)
+    assert row["observed_output_sha256"] is None and row["observed_source_sha256"] == row["source_sha256"]
+    error, = row["observation_errors"]
+    assert error.startswith("output missing") and str(r.dst) in error
+    markdown, page = r11_reports(r, row)
+    assert "observed unavailable" in markdown and "observed unavailable" in page
+    assert html.escape(error) in page and "A & B" not in page.split("<h2>Verification</h2>")[1]
+    assert str(r.dst).replace("\\", "\\\\") in markdown
+    r11_rebuild_keeps(r)
+
+
+def test_r11_unreadable_output_records_the_read_error(tmp_path, monkeypatch):
+    import verification_run
+    r = Run(tmp_path, "denied")
+    r.publish()
+    real = verification_run.sha256_file
+
+    def denied(path):
+        if path == r.dst.resolve():
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(verification_run, "sha256_file", denied)
+    call(verify, r.man, expect=1)
+    row, = load_json(r.rep)
+    assert row["observed_output_sha256"] is None and row["observed_source_sha256"] == row["source_sha256"]
+    assert row["observation_errors"] == [f"output could not be read: {r.dst.resolve()}: Permission denied"]
+
+
+def test_r11_change_during_readback_keeps_both_observations(tmp_path, monkeypatch):
+    from common import sha256_file
+    r = Run(tmp_path, "during")
+    r.publish()
+    real = verify.verify_file
+
+    def changing(src, dst, entry, tool):
+        result = real(src, dst, entry, tool)
+        dst.write_bytes(b"changed while reading")
+        return result
+
+    monkeypatch.setattr(verify, "verify_file", changing)
+    call(verify, r.man, expect=1)
+    row, = load_json(r.rep)
+    assert row["problems"] == ["file changed during verification"] and not row["ok"]
+    change = row["readback_change"]
+    assert change["before"]["observed_output_sha256"] == row["output_sha256"] == row["observed_output_sha256"]
+    assert change["after"]["observed_output_sha256"] == sha256_file(r.dst)
+    markdown, page = r11_reports(r, row)
+    detail = f"output changed during readback: {row['output_sha256']} then {sha256_file(r.dst)}"
+    assert detail in markdown and detail in page
+    r11_rebuild_keeps(r)
+
+
+def test_r11_failed_recheck_after_archive_adds_no_archive_event(tmp_path):
+    r = Run(tmp_path, "archived")
+    r.archive()
+    r.dst.write_bytes(b"damaged after archive")
+    call(verify, r.man, expect=1)
+    row, = load_json(r.rep)
+    assert row["observed_source_sha256"] == row["source_sha256"]       # read from the archive
+    assert row["observed_output_sha256"] != row["output_sha256"]
+    archives = r11_operations(r).count("archived")
+    call(archive_done, r.man, r.rep, expect=None)
+    assert r11_operations(r).count("archived") == archives
+    assert r.done.read_bytes() == r.orig
+    r11_rebuild_keeps(r)
+
+
+def test_r11_older_rows_without_observations_are_reported_unavailable():
+    row = {"src": "a.pdf", "dst": "a.pdf", "ok": False, "outcome": "failed", "plan_sha256": "p",
+           "problems": ["source or output fingerprint differs from publication"], "reason": "",
+           "source_sha256": "s", "output_sha256": "o"}
+    assert report.problem_text(row)[-1] == "observed hashes unavailable: not recorded by this verification"
+    assert report.hash_details(dict(row, ok=True)) == []

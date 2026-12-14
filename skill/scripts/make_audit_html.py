@@ -6,8 +6,8 @@ from datetime import datetime
 from pathlib import Path
 
 from common import announce
-from report import (audit_note, fmt, keyword_diffs, metadata_diffs, report_parser, report_rows,
-                    summarize, write_report)
+from report import (audit_note, fmt, keyword_diffs, metadata_diffs, problem_text, report_parser,
+                    report_rows, summarize, write_report)
 
 
 def table(headers, rows):
@@ -27,8 +27,8 @@ def render_html(manifest, inventory, verify_rows, audit, generated_at=None):
         audit_status = "Historical audit"
     elif audit.get("stale"):
         audit_status = "Re-audit required"
-    verification = [(r["src"], r["dst"], r["outcome"].upper(), r.get("original_status"),
-                     r["problems"] or r["reason"]) for r in rows]
+    verification = [(r["src"], r["dst"], r["outcome"].upper(), r.get("original_status"), problem_text(r))
+                    for r in rows]
     changes = [(row["dst"] or row["src"], *diff) for row in rows for diff in metadata_diffs(row)]
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ebook cleanup audit</title>'
