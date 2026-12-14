@@ -39,7 +39,7 @@ python "$scriptDir\build_manifest.py" $inventory --ids "$runDir\ids.json" -o $ma
 
 Read the inventory, identifier candidates and duplicate groups. Curate every manifest row using the cover, title page, imprint, embedded metadata, and corroborating catalogue records. Record the evidence and the reason for review, copy-only, duplicate or hold decisions. Use `hold` for unreadable files and unresolved path conflicts. Use `review` when the bytes can be preserved but identity, title, issue, or edition still needs a decision.
 
-Inspect only the pages needed for identification. Render incrementally to the run's `pages/` directory. Masked text, ambiguous scans, or images you cannot inspect require an explicit review reason. Read the actual rendered image before using it as evidence.
+Inspect only the pages needed for identification. Render incrementally to the run's `pages/` directory. Each request adds its pages to the source's record while the source bytes and render settings stay the same, so pages rendered separately can all be cited. A changed source or DPI starts a new record. `pages_inspected`, `truncated` and `scan_limit` describe only the latest request, and the command prints only the pages it was asked for. A carried page whose image is missing or altered stops the render. Request that page again to render it afresh. Rendering after approval changes the cache, not the approved evidence, and apply refuses to start while the two differ. Masked text, ambiguous scans, or images you cannot inspect require an explicit review reason. Read the actual rendered image before using it as evidence.
 
 ```powershell
 python "$scriptDir\render_pages.py" "$source\sample.pdf" --source-path "sample.pdf" --pages 1-3 -o "$runDir\pages"
