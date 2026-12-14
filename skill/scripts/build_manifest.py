@@ -89,16 +89,37 @@ def _magazine_clue(value: str) -> bool:
     return bool(known and (ISSUE_DATE.search(value) or re.search(r"\d+\s*-\s*\d{4}\b", value)))
 
 
+FULL_DATE = re.compile(rf"\b(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+)?({'|'.join(MONTHS)})\s+"
+                       rf"(?:(\d{{1,2}})(?:st|nd|rd|th)?,?\s+)?((?:19|20)\d{{2}})\b", re.I)
+YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+ISSUE_FIELDS = ("masthead", "issue number", "year", "month", "day", "region")
+
+
+def issue_fields(value: str) -> dict:
+    """Parse one raw issue clue. A field the clue does not state is None."""
+    name = normalize_magazine(value)
+    number = ISSUE.search(value)
+    date = FULL_DATE.search(value)
+    year = date[4] if date else (YEAR.search(value) or [None, None])[1]
+    region = ISSUE_COUNTRY.search(name)
+    in_name = ISSUE.search(name)
+    if ISSUE.match(value):
+        masthead = ""
+    else:
+        masthead = name.split(" - ")[0] if " - " in name else name[:in_name.start()] if in_name else ""
+    return {"masthead": text_key(masthead) or None,
+            "issue number": int(number[1]) if number else None,
+            "year": int(year) if year else None,
+            "month": date[2].casefold() if date else None,
+            "day": int(date[1] or date[3]) if date and (date[1] or date[3]) else None,
+            "region": region[1].upper() if region else None}
+
+
 def _issue_conflicts(clues: list[tuple[str, str]]) -> list[str]:
-    names = [normalize_magazine(value) for value, _ in clues]
-    fields = (("issue number", ISSUE), ("issue month", ISSUE_DATE), ("region", ISSUE_COUNTRY))
-    conflicts = []
-    for field, pattern in fields:
-        values = {tuple(str(int(part)) if part.isdecimal() else part.casefold() for part in match.groups())
-                  for name in names if (match := pattern.search(name))}
-        if len(values) > 1:
-            conflicts.append(field)
-    return conflicts
+    # Missing fields never disagree; any two different stated values do.
+    parsed = [issue_fields(value) for value, _ in clues]
+    return [field for field in ISSUE_FIELDS
+            if len({fields[field] for fields in parsed} - {None}) > 1]
 
 
 def _add_identifiers(entry: dict, item: dict, ids: dict, lookups: dict) -> None:
@@ -254,7 +275,9 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             if conflicts := _issue_conflicts(issue_clues):
                 entry.update(type="magazine", reason=f"Conflicting {' and '.join(conflicts)} evidence")
                 continue
-            issue_clue = issue_clues[0][0] if issue_clues else ""
+            # With no conflicts, the clue stating the most fields names the issue. Ties keep source order.
+            issue_clue = max(issue_clues, default=("", ""),
+                             key=lambda clue: sum(v is not None for v in issue_fields(clue[0]).values()))[0]
             masthead = title and not ISSUE.match(title)
             if not issue_clue or (ISSUE.match(issue_clue) and not masthead):
                 entry.update(type="magazine", reason="Periodical evidence found; issue name needs review")

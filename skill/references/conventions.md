@@ -44,6 +44,7 @@ A failure is recorded as `failed`. `ok` is success of the specified action. An o
 - Magazines use `Magazines/Magazine - Issue info (Country).pdf` where the country is evidenced, for example `Magazines/T3 - October 2016 (UK).pdf`.
 - Use Unicode names with consistent spelling and spacing. Choose safe components across Windows and Linux. Avoid reserved device names, forbidden characters, trailing spaces or dots, and names that collide under Unicode or case normalization.
 - Use the cover and imprint to resolve conflicts over region, issue, edition, date or creator. Preserve disagreements in the evidence and route the file for review.
+- The proposer parses each issue clue from the filename, embedded title and first page into masthead, issue number, year, month, day and region. Known masthead aliases such as `T3 Magazine` and `T3` match, and `October 1, 2016` matches `1 October 2016`. A field a clue does not state never disagrees. Any two different stated values route the file to `_REVIEW/` with the disputed fields in the reason and each raw clue, source and page in the evidence. Without a conflict, the clue that states the most fields names the issue.
 
 ## Metadata and verification
 

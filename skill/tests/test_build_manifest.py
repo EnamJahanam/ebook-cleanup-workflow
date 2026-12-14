@@ -187,3 +187,64 @@ def test_provider_must_agree_with_edition_printed_near_the_isbn():
     record["edition"] = "2nd"
     row, = build_entries([item], lookups={"0486248984": record})
     assert row["isbn"] == "9780486248981"
+
+
+@pytest.mark.parametrize("filename, cover", [
+    ("T3 - October 2016 UK", "CHIP - October 2016 UK"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - October 15, 2016 UK"),
+])
+def test_r07_conflicting_publication(filename, cover):
+    item = inventoried(filename + ".pdf", meta={"title": cover},
+                       first_text=cover, first_text_page=1)
+    row, = build_entries([item])
+    assert row["action"] == "review"
+    assert row["dst"].startswith("_REVIEW/")
+    assert {filename, cover} <= {e.get("value") for e in row["evidence"]}
+
+
+@pytest.mark.parametrize("filename, cover, reason", [
+    ("T3 - October 2016 UK", "CHIP - October 2016 UK", "masthead"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - October 15, 2016 UK", "day"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - 1 October 2017 UK", "year"),
+    ("T3 - October 2016 UK", "T3 - November 2016 UK", "month"),
+    ("RasPi Issue 25 - 2016 UK", "RasPi Issue 26 - 2016 UK", "issue number"),
+])
+def test_r07_reason_names_disputed_field(filename, cover, reason):
+    item = inventoried(filename + ".pdf", meta={"title": cover}, first_text=cover, first_text_page=1)
+    row, = build_entries([item])
+    assert row["action"] == "review" and row["reason"] == f"Conflicting {reason} evidence"
+    assert {"source": "page_text", "kind": "issue_pattern", "value": cover, "page": 1} in row["evidence"]
+    assert {"source": "embedded_title", "kind": "issue_pattern", "value": cover} in row["evidence"]
+
+
+@pytest.mark.parametrize("filename, title, cover, name", [
+    ("T3 Magazine - October 2016 UK", "T3 - October 2016 UK", "", "T3 - October 2016 (UK)"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - 1 October 2016 UK", "",
+     "Computeractive - 1 October 2016 (UK)"),
+    ("Computeractive - October 2016 UK", "", "Computeractive - October 15, 2016 UK",
+     "Computeractive - 15 October 2016 (UK)"),
+    ("scan", "RasPi", "Issue 25", "RasPi - Issue 25"),
+])
+def test_r07_consistent_clues_still_name_the_issue(filename, title, cover, name):
+    item = inventoried(filename + ".pdf", meta={"title": title}, first_text=cover, first_text_page=1)
+    row, = build_entries([item])
+    assert row["action"] == "clean", row["reason"]
+    assert row["dst"] == f"Magazines/{name}.pdf"
+
+
+@pytest.mark.parametrize("filename, cover", [
+    ("T3 - October 2016 UK", "CHIP - October 2016 UK"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - October 15, 2016 UK"),
+])
+def test_r07_conflicting_issue_keeps_review_copy_and_original(tmp_path, filename, cover):
+    from test_review_regressions import Run, call, read
+    import archive_done, audit_done
+    r = Run(tmp_path, "conflict", file=filename + ".pdf", title=cover, body=cover)
+    assert r.row["action"] == "review" and r.row["dst"].startswith("_REVIEW/")
+    r.publish()
+    call(archive_done, r.man, r.rep)
+    call(audit_done, r.man, r.rep)
+    assert r.dst.read_bytes() == r.orig
+    assert r.src.read_bytes() == r.orig and not r.done.exists()
+    row, = read(r.rep)
+    assert row["ok"] and row["outcome"] == "review" and not row["problems"]
