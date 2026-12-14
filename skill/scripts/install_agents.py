@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 import os
@@ -29,6 +30,49 @@ class AgentRollbackError(OSError):
     def __init__(self, message, conflicts=(), backups=None):
         super().__init__(message)
         self.conflicts, self.backups = list(conflicts), backups
+
+
+@contextmanager
+def file_lock(path: Path, what: str):
+    """Hold an exclusive OS lock on a file that stays at a stable location.
+
+    Uses the same msvcrt and fcntl pattern as run_state.run_lock, so no new
+    dependency is added. The OS releases the lock when the process ends, so a
+    crash never leaves a lock that blocks recovery. A directory at this path is
+    a lock left by an earlier version and is never cleared here.
+    """
+    if path.is_dir():
+        raise OSError(f"An earlier updater left a lock directory: {path}. Inspect its update.json, "
+                      "reconcile the installation, then remove the directory.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise OSError(f"An {what} is already in progress: {path}") from exc
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def agent_lock(target_dir: Path):
+    """The agent lock sits beside the agent directory, never among the agents."""
+    legacy = target_dir / ".pdf-cleanup-agents.lock"
+    if legacy.is_dir():
+        raise OSError(f"An earlier updater left a lock directory: {legacy}. Inspect its update.json, "
+                      "reconcile the agents, then remove the directory.")
+    return file_lock(target_dir.parent / f".{target_dir.name}.pdf-cleanup-agents.lock", "agent update")
 
 
 def parse_major(version_output: str) -> int | None:
@@ -94,7 +138,14 @@ def check_conflicts(log: list[str]) -> None:
 
 def install_agents(agents_src: Path, target_dir: Path, version_output: str,
                    dry_run: bool = False, *, check: Callable[[], None] | None = None,
-                   protect_existing: bool = True, previous_source: Path | None = None) -> list[str]:
+                   protect_existing: bool = True, previous_source: Path | None = None,
+                   lock_held: bool = False, journal: Callable[..., None] | None = None) -> list[str]:
+    """lock_held: the caller already holds agent_lock(target_dir).
+
+    journal(step, state, **details) is called before and after each replacement
+    and once the original agents are backed up, so an interrupted process can
+    be reconciled.
+    """
     if not is_v2(version_output):
         if check and not dry_run:
             check()
@@ -115,20 +166,13 @@ def install_agents(agents_src: Path, target_dir: Path, version_output: str,
     check_conflicts(log)
 
     target_dir.mkdir(parents=True, exist_ok=True)
-    lock = target_dir / ".pdf-cleanup-agents.lock"
-    try:
-        lock.mkdir()
-    except FileExistsError as exc:
-        raise OSError(f"An agent update is already in progress: {lock}") from exc
-
-    try:
-        _replace_agents(plan, target_dir, check)
-    finally:
-        lock.rmdir()
+    with nullcontext() if lock_held else agent_lock(target_dir):
+        _replace_agents(plan, target_dir, check, journal or (lambda *_, **__: None))
     return [f"OK {line}" for line in log]
 
 
-def _replace_agents(plan: list[_Agent], target_dir: Path, check: Callable[[], None] | None) -> None:
+def _replace_agents(plan: list[_Agent], target_dir: Path, check: Callable[[], None] | None,
+                    journal: Callable[..., None]) -> None:
     stage = Path(tempfile.mkdtemp(prefix=".pdf-cleanup-agents-", dir=target_dir.parent))
     previous = stage / "previous"
     replaced = []
@@ -146,13 +190,16 @@ def _replace_agents(plan: list[_Agent], target_dir: Path, check: Callable[[], No
             shutil.copy2(agent.source, stage / name)
             if _digest(stage / name) != agent.incoming:
                 raise OSError(f"CONFLICT {name} changed during staging")
+        journal("agent_backups", "done", agent_backups=str(previous))
 
         for agent in plan:
             if _digest(agent.target) != agent.active:
                 raise OSError(f"CONFLICT {agent.target.name} changed during installation")
             if agent.action != "UNCHANGED":
+                journal(f"replace {agent.target.name}", "intent")
                 os.replace(stage / agent.source.name, agent.target)
                 replaced.append(agent)
+                journal(f"replace {agent.target.name}", "done")
         for agent in plan:
             if _digest(agent.target) != agent.incoming:
                 raise OSError(f"CONFLICT {agent.target.name} changed before discovery")

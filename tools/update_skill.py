@@ -3,20 +3,23 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, mkdtemp
+from uuid import uuid4
 
+from activation import (agent_digest, close_transaction, differences, open_transaction, outstanding,
+                        preserve, recover_install, skill_lock, snapshot)
 from check_discovery import check_discovery, opencode_version
 from package_skill import SKILL_SOURCE, package_files, package_skill
 from qualify_release import verify_release
 
 sys.path.insert(0, str(SKILL_SOURCE / "scripts"))
 from common import announce, file_hashes, save_json
-from install_agents import (AGENT_NAMES, AgentRollbackError, check_conflicts, install_agents,
+from install_agents import (AGENT_NAMES, AgentRollbackError, agent_lock, check_conflicts, install_agents,
                             is_v2, parse_major)
 
 
@@ -44,55 +47,6 @@ def _tree_identity(root: Path) -> dict:
         else:
             raise OSError(f"Unsupported legacy history entry: {path}")
     return identity
-
-
-def _snapshot(root: Path) -> dict:
-    """Relative path -> [kind, detail] for every entry, without following links.
-
-    Regular files carry their SHA-256 and links their target. Any other reparse
-    point or special file stops the update rather than being guessed at.
-    """
-    entries = {}
-
-    def walk(folder: Path):
-        with os.scandir(folder) as listing:
-            for entry in sorted(listing, key=lambda item: item.name):
-                path = Path(entry.path)
-                relative = path.relative_to(root).as_posix()
-                info = entry.stat(follow_symlinks=False)
-                if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & 1024:
-                    try:
-                        entries[relative] = ["link", os.readlink(path)]
-                    except OSError as exc:
-                        raise OSError(f"Unsupported reparse point in the skill: {path}") from exc
-                elif entry.is_dir(follow_symlinks=False):
-                    entries[relative] = ["dir", None]
-                    walk(path)
-                elif entry.is_file(follow_symlinks=False):
-                    entries[relative] = ["file", file_hashes(path, ("sha256",))["sha256"]]
-                else:
-                    raise OSError(f"Unsupported entry in the skill: {path}")
-
-    if root.exists():
-        walk(root)
-    return entries
-
-
-def _differences(expected: dict, actual: dict) -> list[str]:
-    return sorted(name for name in expected.keys() | actual.keys() if expected.get(name) != actual.get(name))
-
-
-def _preserve(candidate: Path, recovery: Path) -> Path:
-    """Move a displaced candidate outside OpenCode's discovery roots.
-
-    A rename never copies, so a failure leaves the original directory in place on
-    its own volume. Never delete a candidate that OpenCode may have seen.
-    """
-    try:
-        candidate.rename(recovery)
-        return recovery
-    except OSError:
-        return candidate
 
 
 def _copy_legacy(destination: Path, history: Path) -> list[str]:
@@ -177,16 +131,14 @@ def update_skill(candidate: Path, destination: Path, agents: Path, history: Path
         check_conflicts(install_agents(verified / "agents", agents, version_output, dry_run=True,
                                        previous_source=previous / "agents" if previous else None))
         destination.parent.mkdir(parents=True, exist_ok=True)
-        lock = destination.parent / ".pdf-cleanup-update.lock"
-        try:
-            lock.mkdir()
-        except FileExistsError as exc:
-            raise OSError(f"An installation update is already in progress: {lock}") from exc
-        try:
+        # Skill lock before agent lock, held through activation or rollback.
+        with skill_lock(destination), agent_lock(agents):
+            pending = outstanding(destination)
+            if pending:
+                raise OSError(f"An interrupted update is unresolved: {pending.get('record')}. Inspect it with "
+                              f"update_skill.py --recover-record <record> --skill {destination} --agents {agents}")
             return _activate(verified, destination, agents, history, revision, previous,
                              previous_revision, version_output, discover)
-        finally:
-            lock.rmdir()
 
 
 def _activate(verified: Path, destination: Path, agents: Path, history: Path,
@@ -196,12 +148,24 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
     stage, backup = staging / "candidate", staging / "previous"
     exposed = False
     try:
-        prior = _snapshot(destination) if destination.exists() else None
+        prior = snapshot(destination) if destination.exists() else None
         changes = _build_activation(verified, previous, destination, stage)
-        expected = _snapshot(stage)
+        expected = snapshot(stage)
         history.mkdir(parents=True, exist_ok=True)
         record_path = Path(mkdtemp(prefix="pdf-cleanup-update-", dir=history)) / "update.json"
+        managed = [agents / name for name in AGENT_NAMES] if is_v2(version_output) else []
         record = {
+            "operation_id": uuid4().hex,
+            "roots": {"skill": str(destination), "agents": str(agents), "history": str(history)},
+            "staging": str(staging),
+            "candidate": str(stage),
+            "backup": str(backup),
+            "expected": {"prior": prior, "candidate": expected},
+            "agents": {agent.name: {"prior": agent_digest(agent),
+                                    "incoming": agent_digest(stage / "agents" / agent.name)}
+                       for agent in managed},
+            "agent_backups": None,
+            "journal": [],
             "status": "staged",
             "revision": revision,
             "previous_revision": previous_revision,
@@ -214,33 +178,46 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
         }
         save_json(record, record_path)
 
-        managed = [agents / name for name in AGENT_NAMES] if is_v2(version_output) else []
+        def journal(step: str, state: str, **details) -> None:
+            # Saved atomically before and after each rename, agent write and discovery.
+            record.update(details)
+            record["journal"].append({"step": step, "state": state})
+            save_json(record, record_path)
 
         def confirm_activation() -> None:
+            journal("discovery", "intent")
             discover()
+            journal("discovery", "done")
             # Commit only what discovery saw: the staged tree and both managed agents.
-            changed = _differences(expected, _snapshot(destination))
+            changed = differences(expected, snapshot(destination))
             if changed:
                 raise OSError(f"CONFLICT the installed skill changed during discovery: {changed}")
             for agent in managed:
                 if not _same_file_bytes(agent, destination / "agents" / agent.name):
                     raise OSError(f"CONFLICT {agent} changed during discovery")
+            # The commit: saved while both agent backups and the prior skill still exist.
             record["status"] = "active"
-            save_json(record, record_path)
+            journal("commit", "done")
 
         installed = False
+        open_transaction(destination, record, record_path)
         try:
             if destination.exists():
-                if _snapshot(destination) != prior:
+                if snapshot(destination) != prior:
                     raise OSError(f"CONFLICT {destination} changed while the update was staged")
+                journal("move_prior", "intent")
                 destination.rename(backup)
-                if _snapshot(backup) != prior:
+                journal("move_prior", "done")
+                if snapshot(backup) != prior:
                     raise OSError(f"CONFLICT {destination} changed while it was moved aside")
+            journal("expose_candidate", "intent")
             stage.rename(destination)
             installed = exposed = True
+            journal("expose_candidate", "done")
             install_agents(destination / "agents", agents, version_output,
                            protect_existing=True, previous_source=previous / "agents" if previous else None,
-                           check=confirm_activation)
+                           check=confirm_activation, lock_held=True, journal=journal)
+            close_transaction(destination)
         except BaseException as failure:
             record["error"] = str(failure)
             if isinstance(failure, AgentRollbackError):
@@ -248,13 +225,14 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
                 record["agent_backups"] = str(failure.backups) if failure.backups else None
             edited = []
             try:
+                journal("rollback", "intent")
                 if installed:
                     try:
-                        edited = _differences(expected, _snapshot(destination))
+                        edited = differences(expected, snapshot(destination))
                     except OSError as exc:
                         edited = [f"unreadable: {exc}"]
                     destination.rename(stage)
-                    kept = _preserve(stage, record_path.parent / "candidate")
+                    kept = preserve(stage, record_path.parent)
                     record["preserved_candidate"] = str(kept)
                     record["candidate_changes"] = edited
                 if backup.exists():
@@ -266,7 +244,9 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
                 raise OSError(f"Skill rollback failed: {rollback}. See {record_path}") from failure
             record["status"] = ("rollback_incomplete" if isinstance(failure, AgentRollbackError)
                                 else "rolled_back_preserved_edits" if edited else "rolled_back")
-            save_json(record, record_path)
+            journal("rollback", "done")
+            if record["status"] != "rollback_incomplete":
+                close_transaction(destination)  # Otherwise keep it open for recovery.
             raise
         return record_path
     finally:
@@ -278,16 +258,32 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--candidate", type=Path)
+    mode.add_argument("--recover-record", type=Path,
+                      help="inspect an interrupted update's update.json; add --execute to reconcile it")
     parser.add_argument("--skill", type=Path, required=True)
     parser.add_argument("--agents", type=Path, required=True)
-    parser.add_argument("--history", type=Path, required=True)
-    parser.add_argument("--revision", required=True)
+    parser.add_argument("--history", type=Path)
+    parser.add_argument("--revision")
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--previous-revision")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--opencode", default="opencode")
+    parser.add_argument("--execute", action="store_true", help="with --recover-record, apply the planned actions")
     args = parser.parse_args(argv)
+    if args.recover_record:
+        extra = [name for name in ("history", "revision", "previous", "previous_revision") if getattr(args, name)]
+        if extra:
+            parser.error(f"--recover-record does not take --{extra[0].replace('_', '-')}")
+        result = recover_install(args.recover_record, args.skill, args.agents, execute=args.execute)
+        announce(json.dumps(result, indent=2, ensure_ascii=False))
+        return 1 if result["conflicts"] else 0
+    if args.execute:
+        parser.error("--execute is only for --recover-record")
+    missing = [name for name in ("history", "revision") if not getattr(args, name)]
+    if missing:
+        parser.error(f"an update needs --{missing[0]}")
     try:
         executable, version_output = opencode_version(args.opencode)
         record = update_skill(args.candidate, args.skill, args.agents, args.history,
