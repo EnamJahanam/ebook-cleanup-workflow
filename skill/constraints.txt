@@ -11,5 +11,6 @@ pluggy==1.7.0
 pygments==2.21.0
 pymupdf==1.28.2
 pytest==9.2.0
+pyyaml==6.0.4
 tomli==2.5.0 ; python_full_version < '3.11'
 typing-extensions==4.16.0 ; python_full_version < '3.11'
