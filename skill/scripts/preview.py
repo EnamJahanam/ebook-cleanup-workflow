@@ -160,12 +160,20 @@ def html_preview(record, run_dir=None):
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
+    # Only the digest-bound configuration, so the roots shown are the roots approved.
+    config = record["payload"]["config"]
+    archive = (escape(config["done"]) if config["archive_mode"] == "archive" and config.get("done")
+               else "inactive: sources stay in place")
+    roots = (f'<dl><dt>Source root</dt><dd><code>{escape(config["source"])}</code></dd>'
+             f'<dt>Output root</dt><dd><code>{escape(config["output"])}</code></dd>'
+             f'<dt>Archive mode</dt><dd><code>{escape(config["archive_mode"])}</code></dd>'
+             f'<dt>Archive root</dt><dd><code>{archive}</code></dd></dl>')
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cleanup preview</title>'
         '<style>body{font:16px system-ui;margin:2rem;color:#182737}table{border-collapse:collapse}'
         'th,td{padding:.6rem;border:1px solid #b9c6d2;text-align:left;vertical-align:top}'
         'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}</style><h1>Cleanup preview</h1>'
-        f'<p>Plan <code>{escape(record["digest"])}</code></p>'
+        f'<p>Plan <code>{escape(record["digest"])}</code></p>{roots}'
         f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
         f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'
         '<table><thead><tr><th>Source</th><th>Action</th><th>Output</th><th>Before</th><th>Proposed</th>'

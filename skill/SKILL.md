@@ -55,7 +55,7 @@ python "$scriptDir\dedupe.py" $inventory --manifest $manifest -o "$runDir\near.j
 python "$scriptDir\preview.py" --run-dir $runDir
 ```
 
-Resolve duplicate suggestions with the user when the edition or keeper is uncertain. Keep each legitimate format and record the selected keeper for a duplicate. Show `reports/preview.html` with the digest, each destination and action, reasons, conflicts, copy-space estimate and intended archive moves. After any edit, build and show a new preview.
+Resolve duplicate suggestions with the user when the edition or keeper is uncertain. Keep each legitimate format and record the selected keeper for a duplicate. Show `reports/preview.html` with the digest, the full source and output roots, the archive mode and archive root, each destination and action, reasons, conflicts, copy-space estimate and intended archive moves. After any edit, build and show a new preview.
 
 Preview publishes `reports/preview.html` with a receipt for this run. If that page already exists and this run's preview did not write it, preview stops before writing anything. Review the existing page, then rename it or rerun preview with `--replace-report`. Approval requires the page written for the current `preview.json`. If the page could not be written, run preview again before approving.
 
@@ -68,7 +68,7 @@ Preview publishes `reports/preview.html` with a receipt for this run. If that pa
 
 ## Apply, verify and reconcile
 
-After the user approves the displayed digest, set `$approvedDigest` to that exact value. The digest records the proposed state alongside the approval decision. Stop the execution sequence if a command fails.
+Before approval, the user compares the source root, output root, archive mode and archive root beside the digest with the intended library locations. In retain mode the archive root shows as inactive. The digest binds these roots, so a changed root needs a new preview and digest. After the user approves the displayed digest, set `$approvedDigest` to that exact value. The digest records the proposed state alongside the approval decision. Stop the execution sequence if a command fails.
 
 ```powershell
 python "$scriptDir\preview.py" --run-dir $runDir --approve $approvedDigest
