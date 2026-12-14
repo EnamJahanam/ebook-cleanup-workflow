@@ -57,6 +57,28 @@ def checked_authors(entry: dict) -> list[str]:
     return list(names)
 
 
+def creators_agree(display: str, names: list[str]) -> bool:
+    """Whether a PDF Info display names the same ordered creators as an XMP list."""
+    if not normalized(display):
+        return True
+    wanted = [normalized(name) for name in names]
+    joined = {normalized(sep.join(names)) for sep in ("; ", " & ", ", ", " and ")}
+    return normalized(display) in joined or [normalized(n) for n in split_creators(display)] == wanted
+
+
+def pdf_authors(entry: dict, meta: dict) -> list[str] | None:
+    """The structured creators for a PDF row, or None for the legacy delimiter split.
+
+    An explicit authors array wins. Otherwise an unchanged display keeps the known XMP list."""
+    if "authors" in entry:
+        return checked_authors(entry)
+    known, display = meta.get("authors") or [], entry.get("author") or ""
+    if known and (display == "; ".join(known) or (display == meta.get("author", "")
+                                                   and creators_agree(display, known))):
+        return list(known)
+    return None
+
+
 def epub_authors(entry: dict, existing: list[str]) -> list[str]:
     if "authors" in entry:
         return checked_authors(entry)
@@ -158,9 +180,21 @@ def _pdf_document(path: Path):
     return doc
 
 
+def _xmp_creators(path: Path) -> list[str]:
+    with pikepdf.open(path, attempt_recovery=False) as pdf:
+        xmp = pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True)
+        return metadata_values(xmp.get("dc:creator"))
+
+
 def read_pdf_meta(path: Path) -> dict:
     with _pdf_document(path) as doc:
         meta = {k: v for k, v in doc.metadata.items() if v}
+        # Info /Author is one display string; XMP dc:creator keeps the ordered creator boundaries.
+        try:
+            if creators := _xmp_creators(path):
+                meta["authors"] = creators
+        except Exception as exc:  # A damaged XMP packet must not make a readable PDF unreadable.
+            meta["xmp_error"] = f"XMP metadata unreadable: {exc}"
         for i in range(min(3, doc.page_count)):
             text = "\n".join(normalized(line) for line in doc[i].get_text().splitlines()).strip()
             if text:
@@ -265,8 +299,10 @@ def write_pdf_meta(path: Path, entry: dict) -> None:
                     if value := entry.get(field):
                         if field in INFO_FIELDS:
                             pdf.docinfo[INFO_FIELDS[field]] = value
-                        xmp[XMP_FIELDS[field]] = (split_creators(value) if field == "author"
-                                                  else [value] if field == "publisher" else value)
+                        if field == "author":
+                            # The approved list goes to XMP as is; only legacy rows fall back to a split.
+                            value = checked_authors(entry) if entry.get("authors") else split_creators(value)
+                        xmp[XMP_FIELDS[field]] = [value] if field == "publisher" else value
                 if entry.get("keywords") or entry.get("issn") or "keyword_mode" in entry:
                     pdf.docinfo["/Keywords"] = proposed_keywords(str(pdf.docinfo.get("/Keywords", "")), entry)
                     xmp["pdf:Keywords"] = proposed_keywords(str(xmp.get("pdf:Keywords", "")), entry)

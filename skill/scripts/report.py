@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import json
 from pathlib import Path
 
 from common import announce, isbn13, load_json
@@ -97,6 +98,10 @@ def metadata_diffs(row):
     before, after = row["observed_before"], row["observed_after"]
     for field in ("title", "author", "publisher", "date", "subject", "keywords", "isbn", "issn"):
         old, new, proposed = before.get(field), after.get(field), row["proposed"].get(field)
+        if field == "author":
+            # Quote each creator so ["Smith, John"] and ["Smith", "John"] read differently.
+            old, new, proposed = (json.dumps(value, ensure_ascii=False) if isinstance(value, list) and value
+                                  else value for value in (old, new, proposed))
         status = row["field_status"].get(field, "unknown")
         if old or new or proposed or status != "unknown":
             yield field, old, new, proposed, status

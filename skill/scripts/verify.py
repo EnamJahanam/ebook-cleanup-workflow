@@ -15,8 +15,8 @@ import pymupdf as fitz
 from common import announce, isbn13, load_json, sha256_file
 from epub_package import NS, EpubPackage
 from metadata import (
-    METADATA_FIELDS, _pdf_document, epub_authors, has_exact_issn_markers, issn_markers, keywords_with_issn,
-    keyword_changes, keyword_tokens, normalized, observe_epub, read_kindle_meta, read_pdf_stores,
+    METADATA_FIELDS, _pdf_document, checked_authors, epub_authors, has_exact_issn_markers, issn_markers,
+    keywords_with_issn, keyword_changes, keyword_tokens, normalized, observe_epub, read_kindle_meta, read_pdf_stores,
     resolve_ebook_meta, split_creators,
 )
 from preflight import action_for, library_path, validate_batch
@@ -87,7 +87,8 @@ def _pdf_isbns(info, xmp) -> list[str]:
 
 
 def _pdf_observed(info, xmp) -> dict:
-    authors = split_creators(info["author"]) or xmp["author"]
+    # Show XMP creator boundaries as stored; split the Info display only when XMP has none.
+    authors = xmp["author"] or split_creators(info["author"])
     return {
         "title": info["title"] or xmp["title"], "author": authors, "publisher": xmp["publisher"],
         "subject": info["subject"] or xmp["subject"], "keywords": info["keywords"] or xmp["keywords"],
@@ -129,7 +130,12 @@ def _verify_pdf(src, dst, entry, result):
     expected_xmp = _expected_keywords(old_xmp["keywords"], entry)
     for field in ("title", "author", "subject", "keywords"):
         request = entry.get(field)
-        if field == "author" and request:
+        if field == "author" and entry.get("authors"):
+            # Independent readback: the XMP array against the approved array, Info against its string.
+            request = checked_authors(entry)
+            match = normalized(info[field]) == normalized(entry.get("author") or "; ".join(request))
+            xmp_match = [normalized(author) for author in xmp[field]] == [normalized(a) for a in request]
+        elif field == "author" and request:
             expected = [normalized(author) for author in split_creators(request)]
             match = [normalized(author) for author in split_creators(info[field])] == expected
             xmp_match = [normalized(author) for author in xmp[field]] == expected

@@ -122,3 +122,12 @@ def test_author_boundaries_prevent_false_title_matches():
     result = find_duplicates(inventory, manifest)
     assert not result["near_duplicates"]
     assert result["conflicts"][0]["conflicting_fields"] == ["author"]
+
+
+def test_r08_pdf_author_boundaries_prevent_false_title_matches():
+    inventory = [ent("a.pdf", "one"), ent("b.pdf", "two")]
+    manifest = [{"src": "a.pdf", "title": "Guide", "authors": ["A & B"]},
+                {"src": "b.pdf", "title": "Guide", "authors": ["A", "B"]}]
+    result = find_duplicates(inventory, manifest)
+    assert not result["near_duplicates"]
+    assert result["conflicts"][0]["conflicting_fields"] == ["author"]

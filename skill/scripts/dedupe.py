@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from common import announce, isbn13, load_json, save_json, save_text, sha256_file, text_key
-from metadata import epub_authors, split_creators
+from metadata import creators_agree, epub_authors, pdf_authors, split_creators
 from preflight import library_path, require_record_path
 
 
@@ -88,7 +88,12 @@ def find_duplicates(inventory: list[dict], manifest: list[dict] | None = None, *
             names = epub_authors(m, existing) or existing
             author = "; ".join(names)
         else:
-            names = split_creators(author)
+            known = meta.get("authors") or []
+            if "authors" in m or "author" in m:
+                names = pdf_authors(m, meta)
+            else:
+                names = known if known and creators_agree(author, known) else None
+            names = split_creators(author) if names is None else names
         isbn = isbn13(m.get("isbn") or meta.get("isbn"))
         items.append({"it": it, "key": _norm(title), "author_key": tuple(map(text_key, names)),
                       "title": title, "author": author, "isbn": isbn,

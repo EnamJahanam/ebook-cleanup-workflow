@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from common import isbn13
-from metadata import checked_authors, epub_authors
+from metadata import checked_authors, epub_authors, pdf_authors
 
 
 def prepare_row(row, item):
@@ -12,9 +12,14 @@ def prepare_row(row, item):
     if ext == ".pdf" and (row.get("keywords") or row.get("issn")):
         row.setdefault("keyword_mode", "merge")
     if "authors" in row:
-        if ext != ".epub":
-            raise ValueError("authors is for EPUB only")
+        if ext not in (".epub", ".pdf"):
+            raise ValueError("authors is for EPUB and PDF only")
         row["author"] = "; ".join(checked_authors(row))
+    elif ext == ".pdf" and row.get("author"):
+        # Only an inventory that recorded XMP creators can add structure, so older
+        # approved payloads replay unchanged. Edited displays keep the legacy split.
+        if (names := pdf_authors(row, item.get("meta") or {})) is not None:
+            row.update(authors=names, author="; ".join(names))
     elif ext == ".epub" and row.get("author"):
         meta = item.get("epub_meta") or {}
         existing = meta.get("authors", meta.get("creator") or [])

@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from common import announce, isbn13, issn8, load_json, save_json, text_key
 from lookup_isbn import compare_record, edition_key
-from metadata import split_creators
+from metadata import creators_agree, split_creators
 from preflight import DEVICE, destination_key
 from scan_ids import context_kind, extract_ids
 
@@ -250,6 +250,15 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
         if ext == ".epub":
             entry["authors"] = epub.get("authors", epub.get("creator") or [])
             entry["author"] = "; ".join(entry["authors"])
+        elif creators := meta.get("authors"):
+            if not creators_agree(author, creators):
+                entry["evidence"].append({"source": "embedded_metadata", "kind": "creators",
+                                          "status": "contradiction", "info_author": author,
+                                          "xmp_authors": creators})
+                entry["reason"] = "PDF Info and XMP name different creators"
+                continue
+            entry["authors"] = list(creators)
+            entry["author"] = author = "; ".join(creators)
         _add_identifiers(entry, item, ids.get(src, {}), lookups)
         if any(record.get("status") == "contradiction" for record in entry["evidence"]):
             entry.update(isbn="", issn=[], reason="Printed identifiers or edition evidence conflict")
@@ -291,7 +300,7 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
                          subject=f"{label} magazine issue", keywords=label, keyword_mode="merge",
                          reason="Issue details in the filename or document support a magazine")
         elif book:
-            display_author = " & ".join(entry["authors"] if ext == ".epub" else split_creators(author))
+            display_author = " & ".join(entry["authors"] if "authors" in entry else split_creators(author))
             name = f"{display_author} - {entry['title']}" if display_author else entry["title"]
             entry.update(type="book", action="clean", dst=f"Books/{_portable_component(name)}{ext}",
                          reason="Book format, embedded title and creator, or printed ISBN supports a book")
