@@ -170,6 +170,174 @@ def test_archive_and_restore_destination_checks(tmp_path):
     assert blocker.read_bytes() == b"blocker"
 
 
+def test_r03_dry_run_preserves_other_approval(tmp_path):
+    from test_review_regressions import Run, call, apply
+    a, b = Run(tmp_path, "first"), Run(tmp_path, "second")
+    b.approve()
+    approval = b.run / "approved.json"
+    before = approval.read_bytes()
+    code, _ = call(apply, a.man, "--dry-run", "--log", approval, expect=None)
+    assert code != 0
+    assert approval.read_bytes() == before
+
+
+def snapshot(*folders):
+    return {p: p.read_bytes() for folder in folders if folder.exists()
+            for p in folder.rglob("*") if p.is_file()}
+
+
+def link_directory(link, target):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def test_r03_reports_linked_into_library_blocks_preview(tmp_path):
+    from test_review_regressions import Run, call, preview
+    r = Run(tmp_path, "linked")
+    reports = r.run / "reports"
+    assert not reports.exists()
+    link_directory(reports, r.src.parent)
+    before = snapshot(r.src.parent)
+    assert call(preview, "--run-dir", r.run, expect=None)[0] != 0
+    assert not (r.run / "preview.json").exists()
+    assert snapshot(r.src.parent) == before
+
+
+def test_r03_unowned_preview_page_needs_review(tmp_path):
+    from test_review_regressions import Run, call, preview, read
+    r = Run(tmp_path, "page")
+    page = r.run / "reports" / "preview.html"
+    page.parent.mkdir()
+    page.write_bytes(b"older preview kept for review")
+    assert call(preview, "--run-dir", r.run, expect=None)[0] != 0
+    assert page.read_bytes() == b"older preview kept for review"
+    assert not (r.run / "preview.json").exists()
+    call(preview, "--run-dir", r.run, "--replace-report")
+    for _ in range(2):
+        call(preview, "--run-dir", r.run)
+    digest = read(r.run / "preview.json")["digest"]
+    assert digest in page.read_text(encoding="utf-8")
+    call(preview, "--run-dir", r.run, "--approve", digest)
+
+
+def test_r03_failed_page_blocks_approval(tmp_path, monkeypatch):
+    import report_output
+    from test_review_regressions import Run, call, preview, read
+    r = Run(tmp_path, "failed-page")
+
+    def fail(self, text):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(report_output.Destination, "publish", fail)
+        assert call(preview, "--run-dir", r.run, expect=None)[0] != 0
+    digest = read(r.run / "preview.json")["digest"]
+    assert call(preview, "--run-dir", r.run, "--approve", digest, expect=None)[0] != 0
+    assert not (r.run / "approved.json").exists()
+    call(preview, "--run-dir", r.run)
+    call(preview, "--run-dir", r.run, "--approve", digest)
+
+
+def test_r03_page_swapped_before_publish(tmp_path):
+    from test_review_regressions import Run, call, preview, read
+    from preview import preview_page
+    from run_state import load_config
+    r = Run(tmp_path, "swap")
+    call(preview, "--run-dir", r.run)
+    page = preview_page(r.run, load_config(r.run))
+    page.target.write_bytes(b"swapped in")
+    with pytest.raises((ValueError, FileExistsError)):
+        page.publish("new page")
+    assert page.target.read_bytes() == b"swapped in"
+    digest = read(r.run / "preview.json")["digest"]
+    assert call(preview, "--run-dir", r.run, "--approve", digest, expect=None)[0] != 0
+    assert not (r.run / "approved.json").exists()
+
+
+def test_r03_notes_and_reserved_names_under_reports(tmp_path):
+    from test_review_regressions import Run, apply, call, report, verify
+    r = Run(tmp_path, "notes", "retain")
+    r.publish()
+    reports = r.run / "reports"
+    note, log_note = reports / "notes.md", reports / "notes.log"
+    note.write_bytes(b"my notes")
+    log_note.write_bytes(b"my log notes")
+    protected = snapshot(r.run)
+    attempts = [
+        (report, r.man, r.inv, r.rep, "-o", note),
+        (report, r.man, r.inv, r.rep, "-o", reports / "preview.html"),
+        (apply, r.man, "--dry-run", "--log", note),
+        (apply, r.man, "--dry-run", "--log", log_note),
+        (apply, r.man, "--dry-run", "--log", r.run / "events" / "dry.log"),
+        (verify, r.man, "-o", r.run / "preview.json"),
+        (verify, r.man, "-o", reports / "verify.log"),
+    ]
+    for module, *args in attempts:
+        assert call(module, *args, expect=None)[0] != 0, args
+        assert snapshot(r.run) == protected
+
+
+def test_r03_logs_and_alternate_outputs(tmp_path):
+    from test_review_regressions import Run, apply, archive_done, audit_done, call, verify
+    r = Run(tmp_path, "logs")
+    r.approve()
+    external = tmp_path / "external" / "apply.log"
+    call(apply, r.man, "--dry-run", "--log", external)
+    written = external.read_bytes()
+    assert b"dry run" in written
+    assert call(apply, r.man, "--log", external, expect=None)[0] != 0
+    assert external.read_bytes() == written and not r.dst.exists()
+    inside = r.run / "apply.log"
+    for _ in range(2):
+        call(apply, r.man, "--log", inside)
+    assert r.dst.exists()
+    for _ in range(2):
+        call(verify, r.man, "-o", r.rep)
+        call(verify, r.man, "-o", r.run / "reports" / "recheck.json")
+    call(archive_done, r.man, r.rep, "--log", r.run / "reports" / "archive.log")
+    call(audit_done, r.man, r.rep, "-o", r.run / "reports" / "audit-copy.json")
+    assert (r.run / "reports" / "audit-copy.json").is_file()
+
+
+@pytest.mark.parametrize("link", ["hard", "other-run"])
+def test_r03_inputs_and_other_runs_are_protected(tmp_path, link):
+    from test_review_regressions import Run, apply, call, verify
+    a, b = Run(tmp_path, "a"), Run(tmp_path, "b")
+    a.approve()
+    b.approve()
+    if link == "hard":
+        log, alt = a.run / "alias.log", a.run / "reports" / "alias.json"
+        log.hardlink_to(a.man)
+        alt.parent.mkdir(exist_ok=True)
+        alt.hardlink_to(a.run / "approved.json")
+    else:
+        log, alt = b.run / "a.log", b.run / "reports" / "a.json"
+    protected = snapshot(a.run, b.run)
+    assert call(apply, a.man, "--log", log, expect=None)[0] != 0
+    assert call(verify, a.man, "-o", alt, expect=None)[0] != 0
+    assert snapshot(a.run, b.run) == protected
+    assert not a.dst.exists()
+
+
+def test_r03_receipt_from_earlier_version_still_refreshes(bound):
+    import hashlib
+    import json
+    report_destination(bound, ".md").publish("first")
+    history = bound.manifest.parent / "report_history"
+    current, = history.glob("*.json")
+    record = json.loads(current.read_text(encoding="utf-8"))
+    name = os.path.normcase("report.md")
+    legacy = history / (hashlib.sha256(os.fsencode(name)).hexdigest() + ".json")
+    legacy.write_text(json.dumps({"name": name, "run_id": record["run_id"], "sha256": record["sha256"]}),
+                      encoding="utf-8")
+    current.unlink()
+    report_destination(bound, ".md").publish("second")
+    assert bound.output.read_bytes() == b"second"
+
+
 @pytest.mark.parametrize("html", [False, True])
 def test_report_commands_refresh_and_override(tmp_path, html):
     from test_review_regressions import Run, audit_done, call, make_audit_html, report

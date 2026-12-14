@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from common import iter_ebooks, load_json, save_json, sha256_file
-from preflight import require_record_path, resolved_roots, validate_batch
+from preflight import resolved_roots, validate_batch
 from publish import publish_new
 
 SCHEMA_VERSION = 2
@@ -131,18 +131,6 @@ def claim_output(output, run_id, digest):
     if marker.is_symlink() or load_json(marker) != expected:
         raise ValueError("output directory is owned by a different cleanup")
 
-
-
-def record_destination(path, directory, config, *, canonical=None):
-    destination = require_record_path(path, config["source"], config["output"], config["done"])
-    if canonical and destination == directory / canonical:
-        return destination
-    if directory in destination.parents and not (
-        destination.parent == directory / "reports" or
-        destination.parent == directory and destination.suffix.lower() == ".log"
-    ):
-        raise ValueError(f"path is reserved for run evidence: {destination}")
-    return destination
 
 
 def recorded_tool(config, explicit=None):

@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-from common import announce, isbn13, load_json, save_json, sha256_file
+from common import announce, isbn13, load_json, sha256_file
 from epub_package import NS, EpubPackage
 from metadata import (
     METADATA_FIELDS, _pdf_document, epub_authors, has_exact_issn_markers, issn_markers, keywords_with_issn,
     keyword_changes, keyword_tokens, normalized, observe_epub, read_kindle_meta, read_pdf_stores,
     resolve_ebook_meta, split_creators,
 )
-from preflight import action_for, library_path, require_record_path, validate_batch
+from preflight import action_for, library_path, validate_batch
 
 COPY_OUTCOMES = {"review": "review", "duplicate": "duplicate", "copy_only": "copied"}
 KINDLE_EXTENSIONS = {".azw3", ".mobi"}
@@ -410,16 +410,19 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         manifest = load_json(args.manifest)
-        from run_state import load_config, record_destination, run_directory
+        from report_output import json_destination, publish_locked
+        from run_state import load_config, run_directory
         from verification_run import verify_run
 
         directory = run_directory(args.run_dir, args.manifest)
+        target = None
         if directory:
             config = load_config(directory, source=args.source, output=args.output)
             if args.ebook_meta and resolve_ebook_meta(args.ebook_meta) != config.get("ebook_meta"):
                 raise ValueError("Calibre path differs from the approved run")
-            if args.report:
-                record_destination(args.report, directory, config, canonical="verify_report.json")
+            if args.report and args.report.resolve() != directory / "verify_report.json":
+                target = json_destination(args.report, "verify", (args.manifest,), directory=directory,
+                                          config=config)
             rows = verify_run(directory, config, manifest)
         else:
             if not args.source or not args.output:
@@ -427,10 +430,11 @@ def main(argv=None) -> int:
             validate_batch(manifest, args.source, args.output, require_sources=True)
             resolve_ebook_meta(args.ebook_meta)
             if args.report:
-                require_record_path(args.report, args.source, args.output)
+                target = json_destination(args.report, "verify", (args.manifest,),
+                                          roots=(args.source, args.output))
             rows = verify_manifest(manifest, args.source, args.output, args.ebook_meta)
-        if args.report and (not directory or args.report.resolve() != directory / 'verify_report.json'):
-            save_json(rows, args.report)
+        if target:
+            publish_locked(target, json.dumps(rows, indent=2, ensure_ascii=False, allow_nan=False))
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         announce(f"FAIL: {exc}", stream=sys.stderr)
         return 2

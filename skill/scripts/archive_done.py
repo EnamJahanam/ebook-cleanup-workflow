@@ -6,14 +6,15 @@ import sys
 from tempfile import mkdtemp
 from pathlib import Path
 
-from common import announce, load_json, save_text
+from common import announce, load_json
 from archive_metadata import capture_mtime, check_metadata
 from preflight import library_path, checked_target, check_collisions
 from reconcile import original_state
+from report_output import log_destination, publish_locked
 from run_state import require_current
 from verification_history import archive_proof, current_attempt
 from publish import discard_recorded_stage, publish_new, staged_copy, sync_directory
-from run_state import Events, approved_plan, load_config, matches, record_destination, run_directory, run_lock, source_paths
+from run_state import Events, approved_plan, load_config, matches, run_directory, run_lock, source_paths
 from verification_run import output_matches, report_index
 
 
@@ -166,19 +167,24 @@ def main(argv=None):
     try:
         directory = run_directory(args.run_dir, args.manifest)
         manifest = load_json(args.manifest)
+        target = None
         if not directory:
+            if args.log:
+                target = log_destination(args.log, "archive_done", (args.manifest, args.verify_report),
+                                         roots=(args.source, args.done))
             lines = archive_done(manifest, [], args.source, args.done, args.dry_run)
         else:
             config = load_config(directory, source=args.source, done=args.done)
             if args.log:
-                record_destination(args.log, directory, config)
+                target = log_destination(args.log, "archive_done", (args.manifest, args.verify_report),
+                                         directory=directory, config=config)
             if args.verify_report.resolve() != directory / "verify_report.json":
                 raise ValueError("use the run's verify_report.json")
             lines = archive_run(directory, config, manifest, load_json(args.verify_report),
                                 dry_run=args.dry_run)
         message = "\n".join(lines) or "No originals eligible for archive"
-        if args.log and directory:
-            save_text(message, args.log)
+        if target:
+            publish_locked(target, message)
         announce(message)
         return int(any(line.startswith("FAIL") for line in lines))
     except (ValueError, OSError, RuntimeError, KeyError) as exc:

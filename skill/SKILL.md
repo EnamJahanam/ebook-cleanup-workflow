@@ -57,6 +57,8 @@ python "$scriptDir\preview.py" --run-dir $runDir
 
 Resolve duplicate suggestions with the user when the edition or keeper is uncertain. Keep each legitimate format and record the selected keeper for a duplicate. Show `reports/preview.html` with the digest, each destination and action, reasons, conflicts, copy-space estimate and intended archive moves. After any edit, build and show a new preview.
 
+Preview publishes `reports/preview.html` with a receipt for this run. If that page already exists and this run's preview did not write it, preview stops before writing anything. Review the existing page, then rename it or rerun preview with `--replace-report`. Approval requires the page written for the current `preview.json`. If the page could not be written, run preview again before approving.
+
 ### Check evidence before approval
 
 - Cite inspected pages with entries such as `{"source":"rendered_page","page":1}` in the evidence list. Keep the images and their render records until publication. A change to any linked image requires another preview. Older attempts can still be audited or restored after the image cache is removed.
@@ -112,4 +114,6 @@ Each copy is staged in a private `.pdf-cleanup-*` folder holding an ownership ma
 
 Stop on an unexplained conflict. Preserve the paths and hashes shown, including private retirement locations. A restored original stays in place on resume. Moving that original again requires a separately approved run. If a restore was interrupted, repeat the same named restore preview and execution after checking the archive.
 
-Use report extensions .md and .html. An unchanged report owned by the run can be refreshed. To replace another existing report, inspect it first and use --replace-report only with explicit authorization. This flag cannot override library, input or extension protections.
+Use report extensions .md and .html. `reports/preview.html` is reserved for preview. An unchanged report owned by the run can be refreshed. To replace another existing report, inspect it first and use --replace-report only with explicit authorization. This flag cannot override library, input or extension protections.
+
+Optional `--log` files for apply and archive use `.log`, at the run root or under `reports/`. Alternate `-o` output for verify and audit uses `.json` under `reports/`. A new path outside every run directory and library folder also works. An existing file is replaced only when the same command wrote it for this run. Otherwise choose a new path. A destination inside another run, a library folder, a linked folder or an input file is refused before any file changes.

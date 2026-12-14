@@ -5,11 +5,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from common import announce, load_json, save_text, sha256_file
+from common import announce, load_json, sha256_file
 from metadata import resolve_ebook_meta, write_epub_meta, write_kindle_meta, write_pdf_meta
-from preflight import checked_target, library_path, require_record_path, validate_batch
+from preflight import checked_target, library_path, validate_batch
 from publish import discard_recorded_stage, publish_new, staged_copy
-from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, record_destination, recorded_tool, run_directory,
+from report_output import log_destination, publish_locked
+from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, recorded_tool, run_directory,
                        run_lock, source_paths, require_current)
 
 
@@ -168,20 +169,23 @@ def main(argv=None) -> int:
     try:
         directory = run_directory(args.run_dir, args.manifest)
         rows = load_json(args.manifest)
+        target = None
         if directory:
             config = load_config(directory, source=args.source, output=args.output)
             if args.log:
-                record_destination(args.log, directory, config)
+                target = log_destination(args.log, "apply", (args.manifest,), directory=directory,
+                                         config=config)
             log = apply_run(directory, config, rows, args.ebook_meta, args.dry_run)
         else:
             if not args.dry_run or not args.source or not args.output:
                 raise ValueError("mutating apply requires an approved --run-dir. See preview.py --help.")
             if args.log:
-                require_record_path(args.log, args.source, args.output)
+                target = log_destination(args.log, "apply", (args.manifest,),
+                                         roots=(args.source, args.output))
             log = apply_manifest(rows, args.source, args.output, args.ebook_meta, True)
         message = "\n".join(log) if log else "No ebooks to apply"
-        if args.log:
-            save_text(message, args.log)
+        if target:
+            publish_locked(target, message)
         announce(message)
         return 1 if any(line.startswith(("FAIL", "HELD")) for line in log) else 0
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
