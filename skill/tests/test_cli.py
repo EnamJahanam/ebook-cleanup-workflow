@@ -144,13 +144,17 @@ def test_resume_recognizes_published_bytes_and_completed_moves(tmp_path, batch):
     source, output, done, run, original = batch
     manifest = approve(tmp_path, batch)
     cli(tmp_path, "apply", manifest)
-    events = sorted((run / "events").glob("*.json"))
-    assert read(events[-1])["operation"] == "published"
-    events[-1].unlink()  # Simulate interruption between publish and its completion event.
+
+    def interrupt_before(*operations):
+        # Drop the completion event and the stage closure recorded after it.
+        events = sorted((run / "events").glob("*.json"))[-2:]
+        assert [read(e)["operation"] for e in events] == list(operations)
+        for event in events:
+            event.unlink()
+
+    interrupt_before("published", "apply_stage_closed")  # Between publish and its event.
     cli(tmp_path, "recover", "resume", "--run-dir", run)
-    events = sorted((run / "events").glob("*.json"))
-    assert read(events[-1])["operation"] == "archived"
-    events[-1].unlink()  # Simulate interruption after retiring the source.
+    interrupt_before("archived", "archive_stage_closed")  # After retiring the source.
     cli(tmp_path, "recover", "resume", "--run-dir", run)
     cli(tmp_path, "recover", "resume", "--run-dir", run)
     assert (done / "東京.pdf").read_bytes() == original["東京.pdf"]
@@ -179,7 +183,7 @@ def test_changed_source_blocks_archive(tmp_path, batch):
     assert {p.name for p in source.iterdir()} == set(original)
     assert not done.exists()
 
-def test_resume_cleans_only_its_recorded_staging_directory(tmp_path, batch):
+def test_resume_preserves_recreated_staging_directory(tmp_path, batch):
     _, output, _, run, _ = batch
     manifest = approve(tmp_path, batch, mode="retain")
     cli(tmp_path, "apply", manifest)
@@ -187,12 +191,16 @@ def test_resume_cleans_only_its_recorded_staging_directory(tmp_path, batch):
     record = next(read(event) for event in reversed(events) if read(event)["operation"] == "apply_stage")
     staged = Path(record["stage"])
     assert output in staged.parents
+    assert not staged.exists()
+    # A closed stage gives no authority over a folder later created at its path.
     staged.mkdir()
-    (staged / "scratch.pdf").write_bytes(b"interrupted scratch")
+    scratch = staged / "scratch.pdf"
+    scratch.write_bytes(b"interrupted scratch")
     unrelated = staged.parent / ".pdf-cleanup-unrelated"
     unrelated.mkdir()
     marker = unrelated / "notes.txt"
     marker.write_text("keep", encoding="utf-8")
-    cli(tmp_path, "recover", "resume", "--run-dir", run)
-    assert not staged.exists()
+    result = cli(tmp_path, "recover", "resume", "--run-dir", run, code=1)
+    assert b"unexpected_output" in result.stdout
+    assert scratch.read_bytes() == b"interrupted scratch"
     assert marker.read_text(encoding="utf-8") == "keep"

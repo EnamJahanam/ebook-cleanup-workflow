@@ -108,6 +108,8 @@ python "$scriptDir/recover.py" status --run-dir $runDir
 python "$scriptDir/recover.py" rebuild-report --run-dir $runDir
 ~~~
 
+Each copy is staged in a private `.pdf-cleanup-*` folder holding an ownership marker and one staged file. Apply, archive, resume and restore remove a leftover stage only when its marker, folder identity and contents match the run's records. Otherwise they print `KEPT <path>` and leave the folder in place. Staging folders recorded by older versions are never removed automatically. Inspect a kept folder before deleting anything in it.
+
 Stop on an unexplained conflict. Preserve the paths and hashes shown, including private retirement locations. A restored original stays in place on resume. Moving that original again requires a separately approved run. If a restore was interrupted, repeat the same named restore preview and execution after checking the archive.
 
 Use report extensions .md and .html. An unchanged report owned by the run can be refreshed. To replace another existing report, inspect it first and use --replace-report only with explicit authorization. This flag cannot override library, input or extension protections.

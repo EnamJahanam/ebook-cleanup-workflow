@@ -8,7 +8,7 @@ from pathlib import Path
 from common import announce, load_json, save_text, sha256_file
 from metadata import resolve_ebook_meta, write_epub_meta, write_kindle_meta, write_pdf_meta
 from preflight import checked_target, library_path, require_record_path, validate_batch
-from publish import discard_staging, publish_new, staged_copy
+from publish import discard_recorded_stage, publish_new, staged_copy
 from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, record_destination, recorded_tool, run_directory,
                        run_lock, source_paths, require_current)
 
@@ -63,7 +63,9 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
             continue
         try:
             if events:
-                discard_staging(dst, events.get(src, "apply_stage"))
+                intent = events.get(src, "publish_intent")
+                discard_recorded_stage(events, src, "apply_stage", dst,
+                                       (row.get("source_sha256"), intent and intent["output_sha256"]))
             if existing:
                 if not events.get(src, "published"):
                     proof = events.get(src, "publish_intent")
@@ -72,11 +74,16 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
                 log.append(f"OK {row['dst']} (already published)")
                 continue
             original_hash = row.get("source_sha256") or sha256_file(source_path)
-            def started(folder):
+            def started(record):
                 if events:
-                    events.add(src, "apply_stage", stage=str(folder))
+                    events.add(src, "apply_stage", **record)
 
-            with staged_copy(source_path, dst, opened=started) as staged:
+            def closed(stage_id):
+                if events:
+                    events.add(src, "apply_stage_closed", stage_id=stage_id)
+
+            with staged_copy(source_path, dst, opened=started, closed=closed) as stage:
+                staged = stage.path
                 if sha256_file(staged) != original_hash:
                     raise ValueError("source changed during copy")
                 if row["action"] == "clean":
@@ -86,6 +93,8 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
                         write_epub_meta(staged, row)
                     elif not write_kindle_meta(staged, row, tool):
                         raise ValueError("Kindle metadata tool went away")
+                    # Tagging may replace the staged file. Register the final one.
+                    stage.register()
                 result = verify_file(source_path, staged, row, tool)
                 if not result["ok"]:
                     raise ValueError("; ".join(result["problems"]))

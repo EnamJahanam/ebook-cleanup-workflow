@@ -1,4 +1,5 @@
 """Regression tests for the verification event boundary and recovery decisions."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -129,29 +130,40 @@ def test_legacy_restore_preserves_current_archive_and_old_plan(tmp_path):
     assert (r.run / "approved.json").read_bytes() == before
 
 
-def test_interrupted_restore_resumes_without_staging_conflict(tmp_path, monkeypatch):
+CRASH_DRIVER = """
+import importlib, os, sys
+sys.path.insert(0, sys.argv[1])
+from run_state import Events
+real = Events.add
+def crash(self, name, operation, **data):
+    if operation == sys.argv[2]:
+        os._exit(77)
+    return real(self, name, operation, **data)
+Events.add = crash
+importlib.import_module(sys.argv[3]).main(sys.argv[4:])
+"""
+
+
+def crash(operation, module, *args):
+    """Run a CLI in a child process that exits abruptly before recording operation."""
+    scripts = Path(recover.__file__).parent
+    result = subprocess.run([sys.executable, "-B", "-c", CRASH_DRIVER, str(scripts), operation, module,
+                             *map(str, args)], capture_output=True, timeout=60)
+    assert result.returncode == 77, result.stderr
+
+
+def crash_restore(r, operation):
+    crash(operation, "recover", "restore", "--run-dir", r.run, "--execute")
+
+
+@pytest.mark.parametrize("operation", ["restored", "restore_stage_closed"])
+def test_interrupted_restore_resumes_without_staging_conflict(tmp_path, operation):
     r = Run(tmp_path, "staged")
     r.archive()
-    import publish
-    from contextlib import contextmanager
-    from tempfile import mkdtemp
-
-    @contextmanager
-    def leave_stage(**kwargs):
-        yield mkdtemp(**kwargs)
-
-    real = Events.add
-
-    def interrupt(self, name, operation, **kwargs):
-        if operation == "restored":
-            raise OSError("completion interrupted")
-        return real(self, name, operation, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(publish, "TemporaryDirectory", leave_stage)
-        patch.setattr(Events, "add", interrupt)
-        assert r.recover("restore", "--execute")[0] != 0
-    assert r.src.read_bytes() == r.orig
+    crash_restore(r, operation)
+    stages = list(r.src.parent.glob(".pdf-cleanup-*"))
+    # A crash before completion leaves the marked stage; a crash at closure has already removed it.
+    assert len(stages) == (operation == "restored") and r.src.read_bytes() == r.orig
     assert r.recover("resume")[0] == 0
     assert not list(r.src.parent.glob(".pdf-cleanup-*"))
     assert r.src.read_bytes() == r.done.read_bytes() == r.orig
@@ -167,6 +179,88 @@ def test_restore_with_directory_at_output(tmp_path):
     assert r.recover("restore", "--execute")[0] == 0
     assert r.src.read_bytes() == r.done.read_bytes() == r.orig
     assert r.dst.is_dir()
+
+
+def test_r02_reused_stage_is_private_to_its_new_owner(tmp_path):
+    r = Run(tmp_path, "reuse")
+    r.archive()
+    assert r.recover("restore", "--execute")[0] == 0
+    records = [load_json(p) for p in sorted((r.run / "events").glob("*.json"))]
+    stage = Path(next(e["stage"] for e in records if e["operation"] == "restore_stage"))
+    assert stage.is_relative_to(tmp_path.resolve()) and not stage.exists()
+    stage.mkdir()
+    note = stage / "notes.txt"
+    note.write_bytes(b"local edit")
+    assert r.recover("restore", "--execute")[0] == 0
+    assert note.read_bytes() == b"local edit"
+    assert r.done.read_bytes() == r.src.read_bytes() == r.orig
+
+
+def interrupted_stage(r, step):
+    """Stop step after publication and before its completion event. Return its stage."""
+    if step == "apply":
+        r.approve()
+        crash("published", "apply", r.man)
+        parent = r.dst.parent
+    elif step == "archive":
+        r.publish()
+        crash("archived", "archive_done", r.man, r.rep)
+        parent = r.done.parent
+    else:
+        r.archive()
+        crash_restore(r, "restored")
+        parent = r.src.parent
+    stage, = [p for p in parent.glob(".pdf-cleanup-*") if not p.name.startswith(".pdf-cleanup-retire-")]
+    return stage
+
+
+def link_directory(link, target):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+@pytest.mark.parametrize("step", ["apply", "archive", "restore"])
+@pytest.mark.parametrize("tamper", [None, "child", "marker", "link", "legacy"])
+def test_r02_interrupted_stage_cleanup_requires_ownership(tmp_path, step, tamper):
+    import shutil
+    from publish import STAGE_MARKER
+    r = Run(tmp_path, f"{step}-{tamper}")
+    stage = interrupted_stage(r, step)
+    assert (stage / STAGE_MARKER).is_file()
+    protected = {}
+    if tamper == "child":
+        protected[stage / "notes.txt"] = b"sentinel"
+    elif tamper == "marker":
+        protected[stage / STAGE_MARKER] = b"0" * 32
+    elif tamper == "link":
+        outside = tmp_path / "outside"
+        shutil.copytree(stage, outside)
+        protected[outside / "notes.txt"] = b"sentinel"
+        protected.update({p: p.read_bytes() for p in outside.iterdir() if p.name != "notes.txt"})
+        shutil.rmtree(stage)
+        link_directory(stage, outside)
+    elif tamper == "legacy":
+        path = next(p for p in sorted((r.run / "events").glob("*.json"), reverse=True)
+                    if load_json(p)["operation"] == f"{step}_stage")
+        event = load_json(path)
+        for field in ("stage_id", "leaf", "identity"):
+            event.pop(field)
+        save_json(event, path)
+    for path, data in protected.items():
+        path.write_bytes(data)
+    code, output = r.recover("resume")
+    originals = [p for p in (r.src, r.done) if p.exists()]
+    assert originals and all(p.read_bytes() == r.orig for p in originals)
+    if tamper is None:
+        assert code == 0 and not os.path.lexists(stage)
+    else:
+        assert f"KEPT {stage}" in output and os.path.lexists(stage)
+        assert all(path.read_bytes() == data for path, data in protected.items())
+        if tamper == "link":
+            os.unlink(stage) if os.name != "nt" else os.rmdir(stage)
 
 
 def test_refresh_before_first_audit(tmp_path):

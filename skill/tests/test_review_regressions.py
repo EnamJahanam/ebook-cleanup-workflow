@@ -98,9 +98,10 @@ def test_f02_restore_after_recheck(tmp_path):
 def test_f02_interrupted(tmp_path):
     r = Run(tmp_path, "intent")
     r.archive()
-    last = sorted((r.run / "events").glob("*.json"))[-1]
-    assert read(last)["operation"] == "archived"
-    last.rename(r.base / "withheld.json")
+    last = sorted((r.run / "events").glob("*.json"))[-2:]
+    assert [read(e)["operation"] for e in last] == ["archived", "archive_stage_closed"]
+    for event in last:
+        event.rename(r.base / f"withheld-{event.name}")
     call(verify, r.man)
     for _ in range(2):
         assert r.recover("resume")[0] == 0

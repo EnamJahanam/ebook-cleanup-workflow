@@ -12,7 +12,7 @@ from common import announce, load_json
 from preflight import library_path, checked_target
 from reconcile import original_state
 from run_state import require_current
-from publish import discard_staging, publish_new, staged_copy
+from publish import discard_recorded_stage, publish_new, staged_copy
 from run_state import Events, approved_plan, load_config, matches, run_lock, source_paths
 from verification_run import verify_run
 from verification_history import archive_proof, rebuild_report
@@ -103,7 +103,7 @@ def restore(directory, config, manifest, names=(), execute=False):
                 if execute:
                     if not matches(origin, fingerprint) or not matches(done, fingerprint):
                         raise ValueError(f"restore conflict: {name}")
-                    discard_staging(origin, events.get(name, "restore_stage"))
+                    discard_recorded_stage(events, name, "restore_stage", origin, (fingerprint,))
                     if not events.get(name, "restored"):
                         events.add(name, "restored", source_sha256=fingerprint)
                 messages.append(f"RESTORED {name} (already complete)")
@@ -111,13 +111,17 @@ def restore(directory, config, manifest, names=(), execute=False):
             if not execute:
                 messages.append(f"WOULD RESTORE {name}")
                 continue
-            discard_staging(origin, events.get(name, "restore_stage"))
+            discard_recorded_stage(events, name, "restore_stage", origin, (fingerprint,))
 
-            def started(folder):
-                events.add(name, "restore_stage", stage=str(folder))
+            def started(record):
+                events.add(name, "restore_stage", **record)
+
+            def closed(stage_id):
+                events.add(name, "restore_stage_closed", stage_id=stage_id)
 
             check_metadata(done, stamp)
-            with staged_copy(done, origin, opened=started, mtime_ns=stamp) as staged:
+            with staged_copy(done, origin, opened=started, closed=closed, mtime_ns=stamp) as stage:
+                staged = stage.path
                 if not matches(staged, fingerprint):
                     raise ValueError(f"archive changed during restore: {name}")
                 events.add(name, "restore_intent", source_sha256=fingerprint)

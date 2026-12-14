@@ -80,9 +80,9 @@ def test_archive_preserves_late_annotations(tmp_path, monkeypatch, retiring):
 def test_preserve_timestamp_and_detect_changes(source):
     stamp = capture_mtime(source)
     target = source.with_name("done.pdf")
-    with staged_copy(source, target, mtime_ns=stamp) as staged:
-        check_metadata(staged, stamp)
-        publish_new(staged, target)
+    with staged_copy(source, target, mtime_ns=stamp) as stage:
+        check_metadata(stage.path, stamp)
+        publish_new(stage.path, target)
     check_metadata(target, stamp)
     os.utime(target, (1000000001, 1000000001))
     with pytest.raises(ValueError, match="modification time"):

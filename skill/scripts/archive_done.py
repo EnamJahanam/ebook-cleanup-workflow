@@ -12,7 +12,7 @@ from preflight import library_path, checked_target, check_collisions
 from reconcile import original_state
 from run_state import require_current
 from verification_history import archive_proof, current_attempt
-from publish import discard_staging, publish_new, staged_copy, sync_directory
+from publish import discard_recorded_stage, publish_new, staged_copy, sync_directory
 from run_state import Events, approved_plan, load_config, matches, record_destination, run_directory, run_lock, source_paths
 from verification_run import output_matches, report_index
 
@@ -88,7 +88,7 @@ def archive_run(directory, config, manifest, rows, *, dry_run=False):
                 messages.append(f"RESTORED {name} (retained)")
                 continue
             if not dry_run:
-                discard_staging(dst, events.get(name, "archive_stage"))
+                discard_recorded_stage(events, name, "archive_stage", dst, (fingerprint,))
             if state == "archived":
                 if not dry_run and not events.get(name, "archived"):
                     intent = events.get(name, "archive_intent")
@@ -112,13 +112,17 @@ def archive_run(directory, config, manifest, rows, *, dry_run=False):
             if dry_run:
                 messages.append(f"MOVE {name} -> {dst}")
                 continue
-            def started(folder):
-                events.add(name, "archive_stage", stage=str(folder))
+            def started(record):
+                events.add(name, "archive_stage", **record)
+
+            def closed(stage_id):
+                events.add(name, "archive_stage_closed", stage_id=stage_id)
 
             check_metadata(src, stamp)
             proof = dict(source_sha256=fingerprint, mtime_ns=stamp, attempt_id=attempt["attempt_id"],
                          verification_sha256=attempt["verification_sha256"])
-            with staged_copy(src, dst, opened=started, mtime_ns=stamp) as staged:
+            with staged_copy(src, dst, opened=started, closed=closed, mtime_ns=stamp) as stage:
+                staged = stage.path
                 if not matches(staged, fingerprint):
                     raise ValueError(f"archive copy mismatch: {name}")
                 retire_dir = Path(mkdtemp(prefix=".pdf-cleanup-retire-", dir=src.parent))
