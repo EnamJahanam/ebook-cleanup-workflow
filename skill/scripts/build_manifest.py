@@ -250,6 +250,9 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
         if ext == ".epub":
             entry["authors"] = epub.get("authors", epub.get("creator") or [])
             entry["author"] = "; ".join(entry["authors"])
+            if epub.get("main_title") and entry["title"] == epub.get("primary_title"):
+                # The joined title stays for display; the components keep the stored boundary.
+                entry.update(main_title=epub["main_title"], subtitle=epub.get("subtitle") or "")
         elif creators := meta.get("authors"):
             if not creators_agree(author, creators):
                 entry["evidence"].append({"source": "embedded_metadata", "kind": "creators",

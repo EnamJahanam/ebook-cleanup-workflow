@@ -98,6 +98,8 @@ def preview(directory, config, manifest):
         proposed = {key: row[key] for key in ("title", "author", "authors", "author_warning", "isbn", "isbn_reason",
                                               "issn", "publisher", "date", "keywords", "keyword_mode", "subject")
                     if row.get(key)}
+        # An empty subtitle is a recorded value, so show both components whenever the row has them.
+        proposed.update({key: row[key] for key in ("main_title", "subtitle") if key in row})
         if (src.lower().endswith(".pdf") and "authors" not in row
                 and any(mark in row.get("author", "") for mark in ";&")):
             proposed["author_warning"] = ("Separators will split this PDF author into several XMP creators. "

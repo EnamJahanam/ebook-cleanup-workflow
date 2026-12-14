@@ -15,9 +15,9 @@ import pymupdf as fitz
 from common import announce, isbn13, load_json, sha256_file
 from epub_package import NS, EpubPackage
 from metadata import (
-    METADATA_FIELDS, _pdf_document, checked_authors, epub_authors, has_exact_issn_markers, issn_markers,
-    keywords_with_issn, keyword_changes, keyword_tokens, normalized, observe_epub, read_kindle_meta, read_pdf_stores,
-    resolve_ebook_meta, split_creators,
+    METADATA_FIELDS, _pdf_document, checked_authors, checked_title, epub_authors, has_exact_issn_markers,
+    issn_markers, keywords_with_issn, keyword_changes, keyword_tokens, normalized, observe_epub,
+    read_kindle_meta, read_pdf_stores, resolve_ebook_meta, split_creators,
 )
 from preflight import action_for, library_path, validate_batch
 
@@ -261,10 +261,17 @@ def _verify_epub(src, dst, entry, result):
 
     for field in ("title", "author", "publisher", "date", "subject", "isbn"):
         request = entry.get(field)
-        if field == "title" and request:
+        if field == "title" and (parts := checked_title(entry)) is not None:
+            # Each component against its approved value; a shifted boundary fails even with the same display.
+            matches = (after["title"] == normalized(parts[0])
+                       and after["subtitle"] == normalized(parts[1]))
+        elif field == "title" and request and normalized(request) == before["full_title"]:
+            matches = (after["title"], after["subtitle"]) == (before["title"], before["subtitle"])
+        elif field == "title" and request:
             expected = normalized(request)
             if output_titles[1] is not None and ": " in expected:
-                matches = after["full_title"] == expected
+                main, sub = expected.split(": ", 1)
+                matches = (after["title"], after["subtitle"]) == (main, sub)
             else:
                 matches = after["title"] == expected and after["subtitle"] == before["subtitle"]
         elif field == "title":

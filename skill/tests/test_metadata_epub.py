@@ -206,3 +206,150 @@ def test_structured_creator_roles_survive_changes(tmp_path, version):
         assert root.xpath("//*[local-name()='meta' and @refines='#t']/text()") == ["trl"]
     assert verify_file(book, target, entry)["ok"]
     assert not verify_file(book, target, {"authors": ["Research", "Development Council"]})["ok"]
+
+
+def test_r09_colon_in_main_title(tmp_path):
+    from inventory import inventory_dir
+    from build_manifest import build_entries
+    opf = OPF.replace('version="2.0"', 'version="3.0"').replace(
+        "<dc:title>Old Title</dc:title>",
+        '<dc:title id="main">Travel: Italy</dc:title>'
+        '<dc:title id="sub">Rome</dc:title>'
+        '<meta refines="#main" property="title-type">main</meta>'
+        '<meta refines="#sub" property="title-type">subtitle</meta>')
+    book = make_epub(tmp_path, opf)
+    row, = build_entries(inventory_dir(tmp_path))
+    write_epub_meta(book, row)
+    assert read_epub_meta(book)["title"] == ["Travel: Italy", "Rome"]
+
+
+def titled_opf(main, sub, extra=""):
+    return OPF.replace('version="2.0"', 'version="3.0"').replace(
+        "<dc:title>Old Title</dc:title>",
+        f'<dc:title id="main">{main}</dc:title><dc:title id="sub">{sub}</dc:title>'
+        '<meta refines="#main" property="title-type">main</meta>'
+        '<meta refines="#sub" property="title-type">subtitle</meta>' + extra)
+
+
+EXTRAS = ('<dc:title id="coll">Series</dc:title>'
+          '<meta refines="#coll" property="title-type">collection</meta>'
+          '<meta refines="#main" property="alternate-script" xml:lang="it">Viaggio: Italia</meta>')
+
+
+def members(book):
+    with zipfile.ZipFile(book) as archive:
+        return {info.filename: archive.read(info) for info in archive.infolist()}
+
+
+def proposed(tmp_path, opf):
+    from inventory import inventory_dir
+    from build_manifest import build_entries
+    tmp_path.mkdir(exist_ok=True)
+    book = make_epub(tmp_path, opf)
+    row, = build_entries(inventory_dir(tmp_path))
+    return book, row
+
+
+def test_r09_shifted_boundary_with_same_display_fails(tmp_path):
+    from verify import verify_file
+    source, row = proposed(tmp_path / "a", titled_opf("Travel: Italy", "Rome"))
+    assert (row["title"], row["main_title"], row["subtitle"]) == ("Travel: Italy: Rome", "Travel: Italy", "Rome")
+    (tmp_path / "b").mkdir()
+    shifted = make_epub(tmp_path / "b", titled_opf("Travel", "Italy: Rome"))
+    legacy = {key: value for key, value in row.items() if key not in ("main_title", "subtitle")}
+    for entry in (row, legacy):
+        result = verify_file(source, shifted, entry)
+        assert not result["ok"] and "EPUB OPF title mismatch" in result["problems"]
+
+
+@pytest.mark.parametrize("change", ["unchanged", "subtitle", "main"])
+def test_r09_components_are_written_and_verified(tmp_path, change):
+    from shutil import copyfile
+    from verify import verify_file
+    source, row = proposed(tmp_path, titled_opf("Travel: Italy", "Rome", EXTRAS))
+    if change == "subtitle":
+        row.update(subtitle="Florence", title="Travel: Italy: Florence")
+    elif change == "main":
+        row.update(main_title="Journeys: Italy", title="Journeys: Italy: Rome")
+    target = tmp_path / "out.epub"
+    copyfile(source, target)
+    before = members(target)
+    write_epub_meta(target, row)
+    after = members(target)
+    assert {k: v for k, v in after.items() if k != "OPS/main.opf"} == {
+        k: v for k, v in before.items() if k != "OPS/main.opf"}
+    meta = read_epub_meta(target)
+    assert (meta["main_title"], meta["subtitle"]) == (row["main_title"], row["subtitle"])
+    package = after["OPS/main.opf"].decode()
+    for kept in ('<dc:title id="coll">Series</dc:title>', 'property="alternate-script" xml:lang="it">Viaggio: Italia<',
+                 '<meta refines="#sub" property="title-type">subtitle</meta>'):
+        assert kept in package
+    result = verify_file(source, target, row)
+    assert result["ok"] and result["field_status"]["title"] == "confirmed", result["problems"]
+
+
+def test_r09_single_title_with_colons_and_selected_rendition(tmp_path):
+    from verify import verify_file
+    container = CONTAINER.replace("</rootfiles>",
+        '<rootfile full-path="OPS/alternate.opf" media-type="application/oebps-package+xml"/></rootfiles>')
+    book = make_epub(tmp_path, OPF.replace("Old Title", "Atlas: Europe: Maps"), container)
+    with zipfile.ZipFile(book, "a") as archive:
+        archive.writestr("OPS/alternate.opf", OPF.replace("Old Title", "Another Rendition"))
+    original = tmp_path / "original.epub"
+    original.write_bytes(book.read_bytes())
+    entry = {"title": "Atlas: Europe: Maps", "main_title": "Atlas: Europe: Maps", "subtitle": "",
+             "epub_rootfile": "OPS/main.opf"}
+    write_epub_meta(book, entry)
+    assert read_epub_meta(book, "OPS/main.opf")["title"] == ["Atlas: Europe: Maps"]
+    assert read_epub_meta(book, "OPS/alternate.opf")["title"] == ["Another Rendition"]
+    assert verify_file(original, book, entry)["ok"]
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"title": "Travel: Italy: Florence"}, "ambiguous EPUB title division"),
+    ({"title": "Travel: Italy", "main_title": "Travel: Italy", "subtitle": ""}, "orphan"),
+])
+def test_r09_unsafe_title_edits_stop(tmp_path, entry, message):
+    book = make_epub(tmp_path, titled_opf("Travel: Italy", "Rome"))
+    before = book.read_bytes()
+    with pytest.raises(ValueError, match=message):
+        write_epub_meta(book, entry)
+    assert book.read_bytes() == before
+
+
+def test_r09_subtitle_needs_an_element_and_legacy_display_is_kept(tmp_path):
+    book = make_epub(tmp_path)
+    with pytest.raises(ValueError, match="no subtitle element"):
+        write_epub_meta(book, {"title": "Old Title: More", "main_title": "Old Title", "subtitle": "More"})
+    (tmp_path / "titled").mkdir()
+    titled = make_epub(tmp_path / "titled", titled_opf("Travel: Italy", "Rome"))
+    write_epub_meta(titled, {"title": "Travel: Italy: Rome"})
+    meta = read_epub_meta(titled)
+    assert (meta["main_title"], meta["subtitle"]) == ("Travel: Italy", "Rome")
+    write_epub_meta(titled, {"title": "Guide: Rome"})
+    assert read_epub_meta(titled)["title"] == ["Guide", "Rome"]
+
+
+def test_r09_proposal_validates_components():
+    from proposal import prepare_row
+    good = {"src": "b.epub", "title": "Travel: Italy: Rome", "main_title": "Travel: Italy", "subtitle": "Rome"}
+    prepare_row(dict(good), {})
+    for change, message in ((dict(title="Travel: Italy: Florence"), "synchronize"),
+                            (dict(main_title=""), "nonempty"), (dict(subtitle=None), "string")):
+        with pytest.raises(ValueError, match=message):
+            prepare_row(dict(good, **change), {})
+    with pytest.raises(ValueError, match="nonempty"):
+        prepare_row({"src": "b.epub", "title": "T", "subtitle": "S"}, {})
+    with pytest.raises(ValueError, match="EPUB only"):
+        prepare_row(dict(good, src="b.pdf"), {})
+
+
+def test_r09_report_keeps_display_and_components():
+    from report import metadata_diffs
+    before = {"full_title": "Travel: Italy: Rome", "title": "Travel: Italy", "subtitle": "Rome"}
+    after = {"full_title": "Travel: Italy: Rome", "title": "Travel", "subtitle": "Italy: Rome"}
+    row = {"observed_before": before, "observed_after": after, "field_status": {"title": "failed"},
+           "proposed": {"title": "Travel: Italy: Rome", "main_title": "Travel: Italy", "subtitle": "Rome"}}
+    (field, old, new, planned, status), = [d for d in metadata_diffs(row) if d[0] == "title"]
+    assert old == planned != new
+    assert '"main_title": "Travel"' in new and '"subtitle": "Italy: Rome"' in new

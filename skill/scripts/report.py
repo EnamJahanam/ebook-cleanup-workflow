@@ -72,6 +72,8 @@ def report_rows(manifest, inventory, evidence):
                    if entry.get(key)}
         if "authors" in entry:
             planned["author"] = entry["authors"]
+        if "main_title" in entry:
+            planned.update(main_title=entry["main_title"], subtitle=entry.get("subtitle", ""))
         row = {"src": src, "dst": dst, "outcome": "failed", "ok": False,
                "observed_before": inventory_metadata(inv.get(src, {})),
                "observed_after": {}, "field_status": {}, "proposed": planned,
@@ -94,10 +96,23 @@ def report_rows(manifest, inventory, evidence):
     return sorted(rows, key=lambda row: (order.get(row["outcome"], 0), row["src"]))
 
 
+def _title_parts(observed):
+    if "full_title" not in observed:
+        return observed.get("title")
+    return json.dumps({"display": observed["full_title"], "main_title": observed["title"],
+                       "subtitle": observed["subtitle"]}, ensure_ascii=False)
+
+
 def metadata_diffs(row):
     before, after = row["observed_before"], row["observed_after"]
     for field in ("title", "author", "publisher", "date", "subject", "keywords", "isbn", "issn"):
         old, new, proposed = before.get(field), after.get(field), row["proposed"].get(field)
+        if field == "title":
+            # Keep the display and the EPUB main title and subtitle boundary side by side.
+            old, new = (_title_parts(observed) for observed in (before, after))
+            if "main_title" in row["proposed"]:
+                proposed = _title_parts({"full_title": proposed, "title": row["proposed"]["main_title"],
+                                         "subtitle": row["proposed"]["subtitle"]})
         if field == "author":
             # Quote each creator so ["Smith, John"] and ["Smith", "John"] read differently.
             old, new, proposed = (json.dumps(value, ensure_ascii=False) if isinstance(value, list) and value

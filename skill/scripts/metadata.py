@@ -336,7 +336,20 @@ def read_epub_meta(path: Path, rootfile: str | None = None) -> dict:
         raw = {tag: [_dc_text(element) for element in package.elements(tag)]
                for tag in ("title", "creator", "identifier", "publisher", "date", "language", "subject")}
         observed = observe_epub(package)
-        return dict(raw, primary_title=observed["full_title"], authors=observed["author"])
+        return dict(raw, primary_title=observed["full_title"], main_title=observed["title"],
+                    subtitle=observed["subtitle"], authors=observed["author"])
+
+
+def checked_title(entry: dict) -> tuple[str, str] | None:
+    """The approved EPUB title components, or None for a row without them."""
+    if "main_title" not in entry and "subtitle" not in entry:
+        return None
+    main, sub = entry.get("main_title"), entry.get("subtitle")
+    if not isinstance(main, str) or not main.strip() or not isinstance(sub, str):
+        raise ValueError("main_title must be a nonempty string and subtitle a string")
+    if "title" in entry and normalized(entry["title"]) != normalized(f"{main}: {sub}" if sub else main):
+        raise ValueError("synchronize title with main_title and subtitle")
+    return main, sub
 
 
 def observe_epub(package: EpubPackage) -> dict:
@@ -398,12 +411,26 @@ def _update_epub_creators(package: EpubPackage, requested: list[str]) -> None:
 
 
 def _update_epub_metadata(package: EpubPackage, entry: dict) -> None:
-    if value := entry.get("title"):
-        title, subtitle = package.titles()
-        if subtitle is not None and ": " in value:
-            value, subtext = value.split(": ", 1)
-            _set_dc(package, "title", subtitle, subtext)
-        _set_dc(package, "title", title, value)
+    title, subtitle = package.titles()
+    parts = checked_title(entry)
+    if parts is None and (value := entry.get("title")):
+        # Legacy rows carry only the display. Keep matching nodes and split only where unambiguous.
+        current = normalized(_dc_text(title))
+        current = f"{current}: {normalized(_dc_text(subtitle))}" if normalized(_dc_text(subtitle)) else current
+        if normalized(value) != current:
+            if subtitle is not None and value.count(": ") > 1:
+                raise ValueError("ambiguous EPUB title division. Record main_title and subtitle.")
+            parts = tuple(value.split(": ", 1)) if subtitle is not None and ": " in value else (value, None)
+    if parts:
+        main, sub = parts
+        if normalized(_dc_text(title)) != normalized(main):
+            _set_dc(package, "title", title, main)
+        if sub and subtitle is None:
+            raise ValueError("this EPUB has no subtitle element. Put the whole title in main_title.")
+        if sub == "" and normalized(_dc_text(subtitle)):
+            raise ValueError("removing the EPUB subtitle would orphan its title-type refinement")
+        if sub and normalized(_dc_text(subtitle)) != normalized(sub):
+            subtitle.text = sub
     if "authors" in entry or entry.get("author"):
         existing = [normalized(_dc_text(el)) for el in package.authors()]
         if names := epub_authors(entry, existing):

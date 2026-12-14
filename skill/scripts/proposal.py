@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from common import isbn13
-from metadata import checked_authors, epub_authors, pdf_authors
+from metadata import checked_authors, checked_title, epub_authors, pdf_authors
 
 
 def prepare_row(row, item):
@@ -11,6 +11,10 @@ def prepare_row(row, item):
         raise ValueError("keyword_mode must be merge or replace on a PDF")
     if ext == ".pdf" and (row.get("keywords") or row.get("issn")):
         row.setdefault("keyword_mode", "merge")
+    if "main_title" in row or "subtitle" in row:
+        if ext != ".epub":
+            raise ValueError("main_title and subtitle are for EPUB only")
+        checked_title(row)
     if "authors" in row:
         if ext not in (".epub", ".pdf"):
             raise ValueError("authors is for EPUB and PDF only")
