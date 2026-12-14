@@ -20,7 +20,15 @@ AGENT_NAMES = ("pdf-auditor.md", "pdf-documenter.md")
 
 
 class AgentRollbackError(OSError):
-    """The previous agents could not all be restored."""
+    """The previous agents could not all be restored.
+
+    conflicts lists the agent paths left as found, such as an edit made during
+    discovery. backups is the folder that still holds the original agents.
+    """
+
+    def __init__(self, message, conflicts=(), backups=None):
+        super().__init__(message)
+        self.conflicts, self.backups = list(conflicts), backups
 
 
 def parse_major(version_output: str) -> int | None:
@@ -150,12 +158,21 @@ def _replace_agents(plan: list[_Agent], target_dir: Path, check: Callable[[], No
                 raise OSError(f"CONFLICT {agent.target.name} changed before discovery")
         if check:
             check()
-    except BaseException:
-        rollback_errors = []
+            # The callback may run for a long time. Commit only the agents it saw.
+            for agent in plan:
+                if _digest(agent.target) != agent.incoming:
+                    raise OSError(f"CONFLICT {agent.target} changed during discovery")
+    except BaseException as failure:
+        rollback_errors, conflicts = [], []
         for agent in reversed(replaced):
             destination = agent.target
             try:
-                if _digest(destination) != agent.incoming:
+                try:
+                    current = _digest(destination)
+                except OSError:
+                    current = None  # Deleted or no longer a regular file.
+                if current != agent.incoming:
+                    conflicts.append(str(destination))
                     raise OSError(f"CONFLICT {destination} changed before rollback")
                 backup = previous / destination.name
                 if backup.exists():
@@ -164,10 +181,20 @@ def _replace_agents(plan: list[_Agent], target_dir: Path, check: Callable[[], No
                     destination.unlink()
             except OSError as exc:
                 rollback_errors.append(str(exc))
+        for agent in plan:
+            if agent in replaced:
+                continue
+            try:
+                changed = _digest(agent.target) != agent.active
+            except OSError:
+                changed = True
+            if changed:
+                conflicts.append(str(agent.target))
+                rollback_errors.append(f"CONFLICT {agent.target} changed during installation")
         if rollback_errors:
             keep_stage = True
-            raise AgentRollbackError(f"Agent rollback was incomplete. Backups are in {previous}. "
-                          + " | ".join(rollback_errors))
+            raise AgentRollbackError(f"Agent rollback was incomplete after: {failure}. Backups are in "
+                                     f"{previous}. " + " | ".join(rollback_errors), conflicts, previous)
         raise
     finally:
         if not keep_stage:

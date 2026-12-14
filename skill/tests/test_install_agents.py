@@ -168,6 +168,39 @@ def test_late_agent_edit_rolls_back_first_agent(tmp_path, monkeypatch):
     assert not (target / "pdf-auditor.md").exists()
 
 
+@pytest.mark.parametrize("discovery", ["passes", "fails"])
+@pytest.mark.parametrize("edited", ["pdf-auditor.md", "pdf-documenter.md", "deleted"])
+def test_r04_agent_edited_during_discovery_is_kept(tmp_path, discovery, edited):
+    from install_agents import AgentRollbackError
+
+    source = make_agents(tmp_path)
+    target = shutil.copytree(source, tmp_path / "installed")
+    (target / "pdf-auditor.md").write_bytes(b"old auditor")  # UPDATE; documenter stays UNCHANGED
+    previous = shutil.copytree(target, tmp_path / "pristine")
+
+    def check():
+        if edited == "deleted":
+            (target / "pdf-auditor.md").unlink()
+        else:
+            (target / edited).write_bytes(b"edit during discovery")
+        if discovery == "fails":
+            raise RuntimeError("discovery failed")
+
+    with pytest.raises(AgentRollbackError) as caught:
+        install_agents(source, target, "2.5.1", check=check, previous_source=previous)
+    if edited == "deleted":
+        assert caught.value.conflicts == [str(target / "pdf-auditor.md")]
+        assert not (target / "pdf-auditor.md").exists()
+        assert (caught.value.backups / "pdf-auditor.md").read_bytes() == b"old auditor"
+        return
+    assert caught.value.conflicts == [str(target / edited)]
+    assert (target / edited).read_bytes() == b"edit during discovery"
+    if edited == "pdf-auditor.md":
+        assert (caught.value.backups / edited).read_bytes() == b"old auditor"
+    else:
+        assert (target / "pdf-auditor.md").read_bytes() == b"old auditor"
+
+
 def test_previous_source_cannot_be_active_directory(tmp_path):
     source = make_agents(tmp_path)
     target = shutil.copytree(source, tmp_path / "installed")

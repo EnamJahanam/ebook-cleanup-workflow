@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,6 +44,55 @@ def _tree_identity(root: Path) -> dict:
         else:
             raise OSError(f"Unsupported legacy history entry: {path}")
     return identity
+
+
+def _snapshot(root: Path) -> dict:
+    """Relative path -> [kind, detail] for every entry, without following links.
+
+    Regular files carry their SHA-256 and links their target. Any other reparse
+    point or special file stops the update rather than being guessed at.
+    """
+    entries = {}
+
+    def walk(folder: Path):
+        with os.scandir(folder) as listing:
+            for entry in sorted(listing, key=lambda item: item.name):
+                path = Path(entry.path)
+                relative = path.relative_to(root).as_posix()
+                info = entry.stat(follow_symlinks=False)
+                if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & 1024:
+                    try:
+                        entries[relative] = ["link", os.readlink(path)]
+                    except OSError as exc:
+                        raise OSError(f"Unsupported reparse point in the skill: {path}") from exc
+                elif entry.is_dir(follow_symlinks=False):
+                    entries[relative] = ["dir", None]
+                    walk(path)
+                elif entry.is_file(follow_symlinks=False):
+                    entries[relative] = ["file", file_hashes(path, ("sha256",))["sha256"]]
+                else:
+                    raise OSError(f"Unsupported entry in the skill: {path}")
+
+    if root.exists():
+        walk(root)
+    return entries
+
+
+def _differences(expected: dict, actual: dict) -> list[str]:
+    return sorted(name for name in expected.keys() | actual.keys() if expected.get(name) != actual.get(name))
+
+
+def _preserve(candidate: Path, recovery: Path) -> Path:
+    """Move a displaced candidate outside OpenCode's discovery roots.
+
+    A rename never copies, so a failure leaves the original directory in place on
+    its own volume. Never delete a candidate that OpenCode may have seen.
+    """
+    try:
+        candidate.rename(recovery)
+        return recovery
+    except OSError:
+        return candidate
 
 
 def _copy_legacy(destination: Path, history: Path) -> list[str]:
@@ -144,8 +194,11 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
               version_output: str, discover: Callable[[], None]) -> Path:
     staging = Path(mkdtemp(prefix=".pdf-cleanup-update-", dir=destination.parent))
     stage, backup = staging / "candidate", staging / "previous"
+    exposed = False
     try:
+        prior = _snapshot(destination) if destination.exists() else None
         changes = _build_activation(verified, previous, destination, stage)
+        expected = _snapshot(stage)
         history.mkdir(parents=True, exist_ok=True)
         record_path = Path(mkdtemp(prefix="pdf-cleanup-update-", dir=history)) / "update.json"
         record = {
@@ -161,41 +214,66 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
         }
         save_json(record, record_path)
 
+        managed = [agents / name for name in AGENT_NAMES] if is_v2(version_output) else []
+
         def confirm_activation() -> None:
             discover()
+            # Commit only what discovery saw: the staged tree and both managed agents.
+            changed = _differences(expected, _snapshot(destination))
+            if changed:
+                raise OSError(f"CONFLICT the installed skill changed during discovery: {changed}")
+            for agent in managed:
+                if not _same_file_bytes(agent, destination / "agents" / agent.name):
+                    raise OSError(f"CONFLICT {agent} changed during discovery")
             record["status"] = "active"
             save_json(record, record_path)
 
         installed = False
         try:
             if destination.exists():
+                if _snapshot(destination) != prior:
+                    raise OSError(f"CONFLICT {destination} changed while the update was staged")
                 destination.rename(backup)
+                if _snapshot(backup) != prior:
+                    raise OSError(f"CONFLICT {destination} changed while it was moved aside")
             stage.rename(destination)
-            installed = True
+            installed = exposed = True
             install_agents(destination / "agents", agents, version_output,
                            protect_existing=True, previous_source=previous / "agents" if previous else None,
                            check=confirm_activation)
         except BaseException as failure:
+            record["error"] = str(failure)
+            if isinstance(failure, AgentRollbackError):
+                record["agent_conflicts"] = failure.conflicts
+                record["agent_backups"] = str(failure.backups) if failure.backups else None
+            edited = []
             try:
                 if installed:
+                    try:
+                        edited = _differences(expected, _snapshot(destination))
+                    except OSError as exc:
+                        edited = [f"unreadable: {exc}"]
                     destination.rename(stage)
+                    kept = _preserve(stage, record_path.parent / "candidate")
+                    record["preserved_candidate"] = str(kept)
+                    record["candidate_changes"] = edited
                 if backup.exists():
                     backup.rename(destination)
             except OSError as rollback:
                 record["status"] = "rollback_incomplete"
-                record["error"] = str(failure)
                 record["rollback_error"] = str(rollback)
                 save_json(record, record_path)
                 raise OSError(f"Skill rollback failed: {rollback}. See {record_path}") from failure
             record["status"] = ("rollback_incomplete" if isinstance(failure, AgentRollbackError)
-                                else "rolled_back")
-            record["error"] = str(failure)
+                                else "rolled_back_preserved_edits" if edited else "rolled_back")
             save_json(record, record_path)
             raise
         return record_path
     finally:
-        if not backup.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        if not exposed and not backup.exists():
+            shutil.rmtree(staging, ignore_errors=True)  # Only our own unexposed copy.
+        elif staging.exists() and not any(staging.iterdir()):
+            staging.rmdir()
 
 
 def main(argv=None) -> int:

@@ -163,6 +163,89 @@ def test_copied_upgrade_detects_agent_conflict_before_activation(tmp_path):
     assert not history.exists()
 
 
+def test_r04_keep_changes_during_discovery(tmp_path):
+    old, new = (provide_release(tmp_path, name) for name in ("old", "new"))
+    dest = tmp_path / "project/skills/pdf-cleanup"
+    agents = tmp_path / "project/agents"
+    history = tmp_path / "history"
+    shutil.copytree(old, dest)
+    shutil.copytree(old / "agents", agents)
+
+    def fail():
+        (dest / "notes.md").write_bytes(b"new content")
+        raise OSError("discovery failed")
+
+    with pytest.raises(OSError):
+        update_skill(new, dest, agents, history, revision="new", previous=old,
+                     previous_revision="old", version_output="2.5.1",
+                     verify=lambda *_: None, discover=fail)
+    record = json.loads(next(history.glob("*/update.json")).read_bytes())
+    assert (dest / "SKILL.md").read_bytes() == (old / "SKILL.md").read_bytes()
+    assert (Path(record["preserved_candidate"]) / "notes.md").read_bytes() == b"new content"
+
+
+def tree(root: Path) -> dict:
+    return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+            for path in root.rglob("*")}
+
+
+@pytest.mark.parametrize("discovery", ["passes", "fails"])
+@pytest.mark.parametrize("edit", [None, "added", "deleted", "managed", "pdf-auditor.md", "pdf-documenter.md"])
+def test_r04_edits_during_discovery_are_kept(tmp_path, discovery, edit):
+    old, new = (provide_release(tmp_path, name) for name in ("old", "new"))
+    dest = shutil.copytree(old, tmp_path / "project/skills/pdf-cleanup")
+    agents = shutil.copytree(old / "agents", tmp_path / "project/agents")
+    history = tmp_path / "history"
+
+    def discover():
+        if edit == "added":
+            (dest / "notes.md").write_bytes(b"added")
+        elif edit == "deleted":
+            (dest / "references/conventions.md").unlink()
+        elif edit == "managed":
+            (dest / "SKILL.md").write_bytes(b"managed edit")
+        elif edit:
+            (agents / edit).write_bytes(b"agent edit")
+        if discovery == "fails":
+            raise OSError("discovery failed")
+
+    run = lambda: update_skill(new, dest, agents, history, revision="new", previous=old,
+                               previous_revision="old", version_output="2.5.1",
+                               verify=lambda *_: None, discover=discover)
+    if discovery == "passes" and edit is None:
+        record = json.loads(run().read_bytes())
+        assert record["status"] == "active"
+        assert tree(dest) == tree(new) and tree(agents) == tree(new / "agents")
+        return
+    with pytest.raises(OSError, match="discovery failed" if discovery == "fails" else "CONFLICT"):
+        run()
+    record = json.loads(next(history.glob("*/update.json")).read_bytes())
+    kept = Path(record["preserved_candidate"])
+    assert kept.is_relative_to(history)
+    assert tree(dest) == tree(old)
+    if edit and edit.endswith(".md"):
+        assert record["status"] == "rollback_incomplete"
+        assert record["agent_conflicts"] == [str(agents / edit)]
+        assert (agents / edit).read_bytes() == b"agent edit"
+        assert (Path(record["agent_backups"]) / edit).read_bytes() == (old / "agents" / edit).read_bytes()
+        others = [name for name in ("pdf-auditor.md", "pdf-documenter.md") if name != edit]
+        assert (agents / others[0]).read_bytes() == (old / "agents" / others[0]).read_bytes()
+        assert tree(kept) == tree(new)
+        return
+    assert tree(agents) == tree(old / "agents")
+    expected = tree(new)
+    if edit == "added":
+        expected["notes.md"] = b"added"
+    elif edit == "deleted":
+        del expected["references/conventions.md"]
+    elif edit == "managed":
+        expected["SKILL.md"] = b"managed edit"
+    assert tree(kept) == expected
+    assert record["status"] == ("rolled_back_preserved_edits" if edit else "rolled_back")
+    assert record["candidate_changes"] == ({"added": ["notes.md"], "deleted": ["references/conventions.md"],
+                                            "managed": ["SKILL.md"]}[edit] if edit else [])
+
+
 def test_release_inventory_matches_checkout():
     modules = {path.relative_to(SKILL_SOURCE).as_posix() for folder in ("scripts", "tests")
                for path in (SKILL_SOURCE / folder).glob("*.py")}
