@@ -1,7 +1,10 @@
-import fitz
+import shutil
+
+import pymupdf as fitz
+import pytest
 
 from apply import apply_manifest
-from verify import verify_manifest
+from verify import verify_file, verify_manifest
 
 
 def setup_clean(tmp_path):
@@ -54,7 +57,8 @@ def test_verify_corrupt_output_fails_cleanly(tmp_path):
 def test_verify_normalizes_isbn10(tmp_path):
     src, out, e = setup_clean(tmp_path)
     e["isbn"] = "0-486-24898-4"          # apply writes 9780486248981
-    apply_manifest([e], src, out, ebook_meta=None)
+    from metadata import write_pdf_meta
+    write_pdf_meta(out / e["dst"], e)
     rows = verify_manifest([e], src, out)
     assert rows[0]["ok"], rows[0]["problems"]
 
@@ -67,19 +71,218 @@ def test_verify_invalid_isbn_fails(tmp_path):
 
 
 def test_verify_epub_title_with_ampersand(tmp_path):
-    import zipfile
+    from test_metadata_epub import make_epub
     src = tmp_path / "src"
     src.mkdir()
-    epub = src / "b.epub"
-    with zipfile.ZipFile(epub, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        z.writestr("content.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
-                   '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
-                   "<dc:title>Old</dc:title></metadata><manifest/><spine/></package>")
-    e = {"src": "b.epub", "dst": "Books/B.epub", "type": "book", "title": "A & B",
+    epub = make_epub(src)
+    e = {"src": epub.name, "dst": "Books/B.epub", "type": "book", "title": "A & B",
          "author": "", "publisher": "", "date": "", "subject": "", "keywords": "",
          "isbn": "", "issn": []}
     out = tmp_path / "out"
     apply_manifest([e], src, out, ebook_meta=None)
     rows = verify_manifest([e], src, out)
     assert rows[0]["ok"], rows[0]["problems"]
+
+
+def test_requested_issn_must_be_present(tmp_path):
+    source, output, row = setup_clean(tmp_path)
+    row["issn"] = ["0737-8939"]
+    result = verify_manifest([row], source, output)[0]
+    assert not result["ok"]
+    assert any("issn" in p.casefold() for p in result["problems"])
+
+
+def test_pdf_changed_visible_content_fails_with_same_title_and_page_count(tmp_path):
+    src, out, entry = setup_clean(tmp_path)
+    with fitz.open(out / entry["dst"]) as doc:
+        doc[0].draw_rect(fitz.Rect(30, 30, 100, 100), fill=(0, 0, 0))
+        doc.saveIncr()
+    row = verify_manifest([entry], src, out)[0]
+    assert not row["ok"]
+    assert any("render" in problem.lower() for problem in row["problems"])
+
+
+def test_pdf_changed_invisible_text_fails_independently(tmp_path):
+    src, out, entry = setup_clean(tmp_path)
+    with fitz.open(out / entry["dst"]) as doc:
+        doc[0].insert_text((72, 72), "Invisible", render_mode=3)
+        doc.saveIncr()
+    row = verify_manifest([entry], src, out)[0]
+    assert not row["ok"]
+    assert any("text layer" in problem.lower() for problem in row["problems"])
+    assert all("render" not in problem.lower() for problem in row["problems"])
+
+
+def test_pdf_isbn_must_be_in_parsed_fields(tmp_path):
+    import pikepdf
+
+    src, out, entry = setup_clean(tmp_path)
+    dst = out / entry["dst"]
+    with pikepdf.open(dst, allow_overwriting_input=True) as pdf:
+        pdf.docinfo["/Subject"] = "ISBN 9780486248981"
+        pdf.save(dst)
+    row = verify_manifest([dict(entry, isbn="9780486248981")], src, out)[0]
+    assert not row["ok"]
+    assert any("isbn" in problem.lower() for problem in row["problems"])
+
+
+def test_pdf_missing_or_conflicting_xmp_fails(tmp_path):
+    import pikepdf
+
+    src, out, entry = setup_clean(tmp_path)
+    dst = out / entry["dst"]
+    with pikepdf.open(dst, allow_overwriting_input=True) as pdf:
+        with pdf.open_metadata(update_docinfo=False) as xmp:
+            xmp["dc:title"] = "Conflicting title"
+        pdf.save(dst)
+    result = verify_manifest([entry], src, out)[0]
+    assert not result["ok"]
+    assert any("xmp" in problem.lower() for problem in result["problems"])
+
+
+def test_pdf_rejects_conflicting_xmp_isbn_alongside_the_expected_number(tmp_path):
+    import pikepdf
+
+    from metadata import write_pdf_meta
+
+    src, out, entry = setup_clean(tmp_path)
+    dst = out / entry["dst"]
+    tagged = dict(entry, isbn="9780486248981")
+    write_pdf_meta(dst, tagged)
+    with pikepdf.open(dst, allow_overwriting_input=True) as pdf:
+        with pdf.open_metadata(update_docinfo=False) as xmp:
+            xmp["xmp:Identifier"] = {"urn:isbn:9780486248981", "urn:isbn:9783945749401"}
+        pdf.save(dst)
+    result = verify_file(src / entry["src"], dst, tagged)
+    assert not result["ok"]
+    assert result["field_status"]["isbn"] == "failed"
+
+
+def test_pdf_issn_requires_literal_marker_in_both_stores(tmp_path):
+    import pikepdf
+
+    from metadata import write_pdf_meta
+
+    src, out, entry = setup_clean(tmp_path)
+    dst = out / entry["dst"]
+    tagged = dict(entry, issn=["0737-8939"])
+    write_pdf_meta(dst, tagged)
+    with pikepdf.open(dst, allow_overwriting_input=True) as pdf:
+        with pdf.open_metadata(update_docinfo=False) as xmp:
+            xmp["pdf:Keywords"] = "ISSN  0737-8939"
+        pdf.save(dst)
+    result = verify_file(src / entry["src"], dst, tagged)
+    assert not result["ok"]
+    assert result["field_status"]["issn"] == "failed"
+
+
+def test_pdf_middle_pages_cannot_be_swapped(tmp_path):
+    from metadata import write_pdf_meta
+
+    original, target = tmp_path / "original.pdf", tmp_path / "target.pdf"
+    with fitz.open() as doc:
+        for index in range(4):
+            page = doc.new_page()
+            page.insert_text((72, 72), str(index))
+        doc.save(original)
+    shutil.copyfile(original, target)
+    row = {"title": "Book", "author": "Zoë; René"}
+    write_pdf_meta(target, row)
+    assert verify_file(original, target, row)["ok"]
+    with fitz.open(target) as doc:
+        doc.select([0, 2, 1, 3])
+        doc.saveIncr()
+    result = verify_file(original, target, row)
+    assert not result["ok"]
+    assert "page 2 rendering changed" in result["problems"]
+    assert "page 3 text layer changed" in result["problems"]
+
+
+def test_pdf_image_only_with_rotated_oversized_page(tmp_path):
+    from metadata import write_pdf_meta
+
+    original, target = tmp_path / "image.pdf", tmp_path / "target.pdf"
+    # This synthetic grayscale pixmap exercises decoding without an extractable text layer.
+    image = fitz.Pixmap(fitz.csGRAY, 6, 6, bytes([160] * 36), False)
+    with fitz.open() as doc:
+        page = doc.new_page(width=1536, height=123)
+        page.insert_image(fitz.Rect(0, 0, 1536, 123), pixmap=image)
+        page.set_rotation(90)
+        doc.save(original)
+    shutil.copyfile(original, target)
+    row = {"title": "Image only"}
+    write_pdf_meta(target, row)
+    result = verify_file(original, target, row)
+    assert result["ok"], result["problems"]
+    assert result["content_checks"]["pdf_pages"][0]["geometry"] == "confirmed"
+
+
+@pytest.mark.parametrize("user_password", ["", "locked"])
+def test_pdf_empty_password_is_readable_but_locked_is_not(tmp_path, user_password):
+    from metadata import write_pdf_meta
+
+    original, target = tmp_path / "protected.pdf", tmp_path / "target.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(original, encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw=user_password)
+    shutil.copyfile(original, target)
+    if user_password:
+        assert not verify_file(original, target, {})["ok"]
+    else:
+        row = {"title": "Accessible"}
+        write_pdf_meta(target, row)
+        result = verify_file(original, target, row)
+        assert result["ok"], result["problems"]
+
+
+def test_epub_full_title_and_reading_resources(tmp_path):
+    import shutil
+    import zipfile
+
+    from metadata import write_epub_meta
+    from test_metadata_epub import make_epub
+
+    source, output = tmp_path / "src", tmp_path / "out"
+    source.mkdir()
+    output.mkdir()
+    book = make_epub(source)
+    target = output / book.name
+    shutil.copyfile(book, target)
+    write_epub_meta(target, {"title": "Atlas: Europe"})
+    row = {"src": book.name, "dst": book.name, "title": "Atlas: Asia"}
+    assert not verify_manifest([row], source, output)[0]["ok"]
+    row["title"] = "Atlas: Europe"
+    assert verify_manifest([row], source, output)[0]["ok"]
+    with zipfile.ZipFile(target) as archive:
+        entries = [(info, archive.read(info)) for info in archive.infolist()]
+    with zipfile.ZipFile(target, "w") as archive:
+        for info, contents in entries:
+            archive.writestr(info, b"changed image" if info.filename.endswith("art.png") else contents)
+    result = verify_manifest([row], source, output)[0]
+    assert not result["ok"]
+    assert any("art.png" in problem for problem in result["problems"])
+    with zipfile.ZipFile(target, "w") as archive:
+        for info, contents in entries:
+            if not info.filename.endswith("chapter.xhtml"):
+                archive.writestr(info, contents)
+    assert not verify_manifest([row], source, output)[0]["ok"]
+
+
+def test_verify_rejects_removals_unless_approved_per_store(tmp_path):
+    from metadata import write_pdf_meta
+    from test_metadata_pdf import make_pdf
+
+    src = make_pdf(tmp_path)
+    dst = tmp_path / "out.pdf"
+    write_pdf_meta(src, {"keywords": "private; ISSN 0317-8471"})
+    shutil.copyfile(src, dst)
+    write_pdf_meta(dst, {"keywords": "T3"})
+    result = verify_file(src, dst, {"keywords": "T3", "keyword_mode": "merge"})
+    assert not result["ok"]
+    assert result["field_status"]["issn"] == result["field_status"]["keywords"] == "failed"
+    result = verify_file(src, dst, {"keywords": "T3", "keyword_mode": "replace"})
+    assert result["ok"]
+    for store in ("Info", "XMP"):
+        changes = result["keyword_changes"][store]
+        assert changes["removed"] == ["private", "ISSN 0317-8471"] and changes["added"] == ["T3"]
+        assert changes["issn_removed"] == ["0317-8471"]

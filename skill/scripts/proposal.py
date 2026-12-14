@@ -1,0 +1,34 @@
+"""Normalize and validate managed schema 2 proposals before computing the approval digest."""
+from pathlib import Path
+
+from common import isbn13
+from metadata import checked_authors, epub_authors
+
+
+def prepare_row(row, item):
+    ext = Path(row["src"]).suffix.lower()
+    if "keyword_mode" in row and (ext != ".pdf" or row["keyword_mode"] not in ("merge", "replace")):
+        raise ValueError("keyword_mode must be merge or replace on a PDF")
+    if ext == ".pdf" and (row.get("keywords") or row.get("issn")):
+        row.setdefault("keyword_mode", "merge")
+    if "authors" in row:
+        if ext != ".epub":
+            raise ValueError("authors is for EPUB only")
+        row["author"] = "; ".join(checked_authors(row))
+    elif ext == ".epub" and row.get("author"):
+        meta = item.get("epub_meta") or {}
+        existing = meta.get("authors", meta.get("creator") or [])
+        names = epub_authors(row, existing)
+        if row["author"] != "; ".join(existing) and any(c in row["author"] for c in ";&"):
+            row["author_warning"] = "Legacy separators interpreted as separate names. Check authors before approval."
+        row.update(authors=names, author="; ".join(names))
+    if row.get("isbn"):
+        evidence = row.get("evidence") or []
+        candidates = [e for e in evidence if isinstance(e, dict) and e.get("kind") in ("isbn", "isbn_lookup")]
+        if candidates:
+            supported = {isbn13(e.get("value")) for e in candidates if e.get("status") == "supported"}
+            conflict = any(e.get("status") == "contradiction" for e in candidates)
+            reason = row.get("isbn_reason")
+            if (conflict or supported != {isbn13(row["isbn"])}) and not (
+                    isinstance(reason, str) and reason.strip()):
+                raise ValueError("record isbn_reason for the manual ISBN decision or leave isbn blank")

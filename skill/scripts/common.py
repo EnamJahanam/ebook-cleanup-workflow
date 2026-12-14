@@ -3,23 +3,81 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
+from tempfile import NamedTemporaryFile
 import re
+import unicodedata
 from pathlib import Path
 
 FORMATS = {".pdf", ".epub", ".mobi", ".azw3"}
+IDENTIFIER_DASHES = "-‐‑‒–—−"
+ISBN_LABEL = (rf"(?:urn:isbn:|(?:(?:print|ebook|electronic)[ \t]+|e[{re.escape(IDENTIFIER_DASHES)}]?)?"
+              rf"ISBN(?:[{re.escape(IDENTIFIER_DASHES)} \t]?(?:10|13))?\b"
+              r"(?:[ \t]*\((?:print|ebook|electronic|hardcover|paperback)\))?)")
+_ID_SEPARATOR = re.compile(r"[ \t\u00a0\u202f" + re.escape(IDENTIFIER_DASHES) + "]")
 
 
 def load_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def save_text(text: str, path: Path) -> None:
+    from publish import sync_directory
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                            prefix=".pdf-cleanup-", delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        temp.replace(path)
+        sync_directory(path.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def save_json(obj, path: Path) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(obj, indent=1, ensure_ascii=False), encoding="utf-8")
+    save_text(json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False), path)
+
+
+def announce(text="", *, stream=None):
+    stream = sys.stdout if stream is None else stream
+    encoding = getattr(stream, "encoding", None)
+    if encoding:
+        text = text.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(text, file=stream)
+
+
+def file_hashes(path: Path, algorithms=("sha256", "md5")) -> dict[str, str]:
+    hashes = {name: hashlib.new(name, usedforsecurity=name != "md5") for name in algorithms}
+    with Path(path).open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            for digest in hashes.values():
+                digest.update(block)
+        after = Path(path).stat()
+        if (before.st_ino, before.st_dev, before.st_size, before.st_mtime_ns) != (
+            after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns
+        ):
+            raise OSError(f"file changed while hashing: {path}")
+    return {key: value.hexdigest() for key, value in hashes.items()}
 
 
 def md5_file(path: Path) -> str:
-    return hashlib.md5(Path(path).read_bytes()).hexdigest()
+    return file_hashes(path, ("md5",))["md5"]
+
+
+def sha256_file(path: Path) -> str:
+    return file_hashes(path, ("sha256",))["sha256"]
 
 
 def _isbn10_check(digits: str) -> bool:
@@ -33,17 +91,39 @@ def _isbn13_check(digits: str) -> bool:
 
 
 def isbn13(value: str | None) -> str | None:
-    """Normalize an ISBN-10/13 (any separators) to a valid 13-digit ISBN, else None."""
-    if not value:
+    """Normalize a complete ISBN-10 or ISBN-13, including recognized labels."""
+    if not isinstance(value, str):
         return None
-    raw = re.sub(r"[^0-9Xx]", "", str(value)).upper()
-    if len(raw) == 13 and raw.isdigit():
+    raw = re.sub(rf"^{ISBN_LABEL}\s*:?\s*", "", value.strip(), flags=re.I)
+    raw = _ID_SEPARATOR.sub("", raw).upper()
+    if re.fullmatch(r"97[89][0-9]{10}", raw):
         return raw if _isbn13_check(raw) else None
-    if len(raw) == 10 and _isbn10_check(raw):
+    if re.fullmatch(r"[0-9]{9}[0-9X]", raw) and _isbn10_check(raw):
         core = "978" + raw[:9]
         total = sum((1 if i % 2 == 0 else 3) * int(c) for i, c in enumerate(core))
         return core + str((10 - total % 10) % 10)
     return None
+
+
+def issn8(value: str | None) -> str | None:
+    """Normalize a complete printed ISSN and check its modulo-11 digit."""
+    if not isinstance(value, str):
+        return None
+    raw = re.sub(r"^(?:urn:)?ISSN\b\s*:?\s*", "", value.strip(), flags=re.I)
+    raw = _ID_SEPARATOR.sub("", raw).upper()
+    if not re.fullmatch(r"[0-9]{7}[0-9X]", raw):
+        return None
+    total = sum((8 - i) * (10 if c == "X" else int(c)) for i, c in enumerate(raw))
+    return f"{raw[:4]}-{raw[4:]}" if total % 11 == 0 else None
+
+
+def text_key(value: str | None) -> str:
+    """Normalize text for comparisons without removing marks from any script."""
+    text = unicodedata.normalize("NFKC", value or "").casefold()
+    return " ".join("".join(
+        c if c.isalnum() or unicodedata.category(c).startswith("M") else " "
+        for c in text
+    ).split())
 
 
 def safe_join(root: Path, rel: str) -> Path:
@@ -61,8 +141,22 @@ def safe_join(root: Path, rel: str) -> Path:
     return p
 
 
-def iter_ebooks(source: Path) -> list[Path]:
+def iter_ebooks(source: Path, excluded=()) -> list[Path]:
     source = Path(source)
-    return sorted(
-        p for p in source.rglob("*") if p.is_file() and p.suffix.lower() in FORMATS
-    )
+    if not source.is_dir():
+        raise FileNotFoundError(f"source directory missing or inaccessible: {source}")
+    excludes = {Path(p).resolve() for p in excluded}
+
+    def fail(error):
+        raise error
+
+    def unlinked(path):
+        return not path.is_symlink() and not getattr(path.lstat(), "st_file_attributes", 0) & 1024
+
+    books = []
+    for root, dirs, files in os.walk(source, onerror=fail):
+        parent = Path(root)
+        dirs[:] = [name for name in dirs if unlinked(parent / name) and
+                   (parent / name).resolve() not in excludes]
+        books.extend(parent / name for name in files if Path(name).suffix.lower() in FORMATS)
+    return sorted(books)

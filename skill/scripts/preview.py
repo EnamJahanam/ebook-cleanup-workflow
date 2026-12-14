@@ -1,0 +1,207 @@
+"""Show the proposed effects and record approval of an exact preview."""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import shutil
+import sys
+from collections import Counter
+from pathlib import Path
+from urllib.parse import quote
+
+from common import announce, load_json, save_json, save_text, sha256_file
+from metadata import keyword_changes, proposed_keywords, read_pdf_stores
+from preflight import library_path, checked_target, check_collisions
+from archive_metadata import capture_mtime
+from render_pages import render_record_path, source_key, validate_descriptors
+from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
+
+
+def visual_evidence(directory, entries):
+    root = library_path(directory, "pages")
+    records = []
+    for row in sorted(entries, key=lambda item: item["src"]):
+        if not row["src"].lower().endswith(".pdf"):
+            continue
+        path = render_record_path(root, row["src"])
+        if not path.exists():
+            continue
+        record = load_json(path)
+        if not isinstance(record, dict) or record.get("src") != row["src"]:
+            raise ValueError(f"rendered source mismatch: {path}")
+        records.append({k: record.get(k) for k in ("src", "source_sha256", "settings", "pages")})
+    validate_descriptors(records, entries, load_json(directory / "inventory.json"))
+    for record in records:
+        folder = render_record_path(root, record["src"]).parent
+        record["pages"].sort(key=lambda page: page["page"])
+        for page in record["pages"]:
+            image = library_path(folder, page["file"])
+            if not image.is_file() or sha256_file(image) != page["sha256"]:
+                raise ValueError(f"rendered evidence changed: {image}")
+            with image.open("rb") as stream:
+                if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                    raise ValueError(f"invalid rendered PNG: {image}")
+    return records
+
+
+def preview(directory, config, manifest):
+    require_current(config)
+    recorded_tool(config)
+    payload = prepare(directory, config, manifest, require_sources=False)
+    entries = payload["entries"]
+    inventory = {item["path"].replace("\\", "/"): item
+                 for item in load_json(directory / "inventory.json")}
+    conflicts = []
+    if config["schema_version"] == 2:
+        try:
+            payload["visual_evidence"] = visual_evidence(directory, entries)
+        except (OSError, ValueError, RuntimeError) as exc:
+            payload["visual_evidence"] = []
+            conflicts.append(f"Visual evidence conflict: {exc}")
+    if source_paths(config) != set(inventory):
+        conflicts.append("source membership changed since inventory")
+    source, output = Path(config["source"]), Path(config["output"])
+    if output.is_dir() and any(output.iterdir()):
+        conflicts.append("Output directory is not empty. Use a new directory or resume its existing run.")
+    done = Path(config["done"]) if config["done"] else None
+    counts = Counter(row["action"] for row in entries)
+    budgets = {}
+    archive_paths = []
+    diagnostics = []
+    for row in entries:
+        src = row["src"]
+        item = inventory[src]
+        if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
+            conflicts.append(f"Source changed: {src}")
+        archive = row["action"] == "clean" and config["archive_mode"] == "archive"
+        for root, rel in ((output, row["dst"]), (done, src if archive else "")):
+            if root is None or not rel:
+                continue
+            try:
+                dst = checked_target(root, rel, portable=root == output)
+                if root == done:
+                    archive_paths.append(dst)
+                    capture_mtime(library_path(source, src))
+            except (OSError, ValueError) as exc:
+                conflicts.append(f"{src}: {exc}")
+                continue
+            if dst.exists():
+                conflicts.append(f"Target exists: {dst}")
+            parent = next(p for p in [root, *root.parents] if p.is_dir())
+            volume = parent.anchor if parent.drive else parent.stat().st_dev
+            budget = budgets.setdefault(volume, {"path": str(parent), "bytes": 0, "max_file": 0})
+            size = item.get("size") or 0
+            budget["bytes"] += size
+            budget["max_file"] = max(size, budget["max_file"])
+        proposed = {key: row[key] for key in ("title", "author", "authors", "author_warning", "isbn", "isbn_reason",
+                                              "issn", "publisher", "date", "keywords", "keyword_mode", "subject")
+                    if row.get(key)}
+        if row.get("keyword_mode") and row["action"] == "clean":
+            try:
+                info, xmp, _ = read_pdf_stores(library_path(source, src))
+                proposed["keyword_changes"] = {
+                    label: keyword_changes(store["keywords"], proposed_keywords(store["keywords"], row))
+                    for label, store in (("Info", info), ("XMP", xmp))}
+            except Exception as exc:
+                conflicts.append(f"Cannot preview PDF keywords for {src}: {exc}")
+        candidates = sorted({e["value"] for e in row.get("evidence") or []
+                             if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
+        diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"],
+                            "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
+                            "before": item.get("epub_meta") or item.get("meta", {}),
+                            "proposed": proposed, "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
+                            "evidence": row.get("evidence", {}),
+                            "original": str(done / src) if archive else str(source / src),
+                            "source_sha256": row["source_sha256"]})
+    try:
+        check_collisions(archive_paths)
+    except ValueError as exc:
+        conflicts.append(str(exc))
+    for budget in budgets.values():
+        budget["estimated_bytes"] = budget["bytes"] + 2 * budget["max_file"]
+        budget["available_bytes"] = shutil.disk_usage(budget["path"]).free
+        if budget["available_bytes"] < budget["estimated_bytes"]:
+            conflicts.append(f"Insufficient estimated space at {budget['path']}")
+    return {"digest": plan_digest(payload), "payload": payload, "counts": dict(counts),
+            "conflicts": conflicts, "space": list(budgets.values()), "rows": diagnostics}
+
+
+def html_preview(record, run_dir=None):
+    def escape(value):
+        return html.escape(str(value), quote=True)
+
+    def details(data):
+        return escape(json.dumps(data, ensure_ascii=False, indent=2)) if data else ""
+
+    html_rows = []
+    rendered = {r["src"]: r["pages"] for r in record["payload"].get("visual_evidence", [])}
+    for row in record["rows"]:
+        images = []
+        for page in rendered.get(row["src"], []):
+            href = "../pages/" + source_key(row["src"]) + "/" + quote(page["file"])
+            images.append(f'<a href="{escape(href)}">Page {escape(page["page"])}</a>')
+        identifiers = ""
+        if row["isbn_candidates"] or row["accepted_isbn"]:
+            identifiers = (f'Candidate ISBNs {escape(", ".join(row["isbn_candidates"]) or "—")}<br>'
+                           f'Accepted ISBN {escape(row["accepted_isbn"] or "—")}<br>')
+        html_rows.append(
+            f'<tr><td>{escape(row["src"])}<br>{" ".join(images)}</td>'
+            f'<td>{escape(row["action"])}<br>{escape(row["reason"])}'
+            f'<br>{escape(row["keeper_src"] or "")}</td><td>{escape(row["dst"])}</td>'
+            f'<td><pre>{details(row["before"])}</pre></td><td><pre>{details(row["proposed"])}</pre></td>'
+            f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
+        )
+    conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
+    return (
+        '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cleanup preview</title>'
+        '<style>body{font:16px system-ui;margin:2rem;color:#182737}table{border-collapse:collapse}'
+        'th,td{padding:.6rem;border:1px solid #b9c6d2;text-align:left;vertical-align:top}'
+        'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}</style><h1>Cleanup preview</h1>'
+        f'<p>Plan <code>{escape(record["digest"])}</code></p>'
+        f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
+        f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'
+        '<table><thead><tr><th>Source</th><th>Action</th><th>Output</th><th>Before</th><th>Proposed</th>'
+        '<th>Evidence</th><th>Original after cleanup</th></tr></thead><tbody>'
+        + "".join(html_rows) + '</tbody></table></html>'
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--approve", metavar="DIGEST")
+    args = parser.parse_args(argv)
+    directory = args.run_dir.resolve()
+    try:
+        config = load_config(directory)
+        with run_lock(directory):
+            current = preview(directory, config, load_json(directory / "manifest.json"))
+            if args.approve:
+                displayed = load_json(directory / "preview.json")
+                if current["digest"] != args.approve or displayed["digest"] != args.approve:
+                    raise ValueError("preview changed. Display and approve the new digest.")
+                if (directory / "approved.json").exists():
+                    if load_json(directory / "approved.json")["digest"] == args.approve:
+                        announce(f"Already approved {args.approve}")
+                        return 0
+                    raise ValueError("another plan is approved. Start a new run.")
+                if current["conflicts"] or not current["rows"]:
+                    raise ValueError("cannot approve an empty or conflicting preview")
+                save_json({"digest": args.approve, "payload": current["payload"]},
+                          directory / "approved.json")
+                announce(f"Approved {args.approve}")
+                return 0
+            save_json(current, directory / "preview.json")
+            save_text(html_preview(current, directory), directory / "reports" / "preview.html")
+        announce(f"Plan {current['digest']} · {len(current['rows'])} entries")
+        for problem in current["conflicts"]:
+            announce(f"FAIL: {problem}")
+        return int(bool(current["conflicts"]))
+    except (ValueError, OSError, KeyError, RuntimeError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

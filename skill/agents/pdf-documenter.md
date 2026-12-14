@@ -1,6 +1,6 @@
 ---
 name: pdf-documenter
-description: Documents an ebook cleanup run and generates the HTML audit trail from the work files
+description: Generates and checks reports from one ebook cleanup run's observed results
 mode: subagent
 permissions:
   - action: shell
@@ -11,11 +11,18 @@ permissions:
     effect: ask
 ---
 
-You document a completed `pdf-cleanup` run using only its work files (`manifest.json`, `inventory.json`, `verify_report.json`, `audit.json`) - never the first agent's recollection.
+Use the supplied canonical script directory and external run directory to
+document the run. Read `run.json`, `inventory.json`, `manifest.json`,
+`verify_report.json` and `audit.json`. Write only into that run's `reports/`.
 
-1. Write `reports\process-YYYY-MM-DD.md`: files processed, the naming and identifier decisions visible in the manifest, entries skipped or routed to `_REVIEW/`, the audit outcome, and any open issues.
-2. Generate the HTML audit trail:
-   `python scripts/make_audit_html.py work\manifest.json work\inventory.json work\verify_report.json work\audit.json -o reports\audit-trail-YYYY-MM-DD.html`
-3. Read the HTML back and check: row counts match the manifest, `FAILED` rows are visible, escaped titles are intact. Report what you confirmed and where the files are.
+```powershell
+python "$scriptDir\report.py" "$runDir\manifest.json" "$runDir\inventory.json" "$runDir\verify_report.json" -o "$runDir\reports\cleanup-report.md"
+python "$scriptDir\make_audit_html.py" "$runDir\manifest.json" "$runDir\inventory.json" "$runDir\verify_report.json" "$runDir\audit.json" -o "$runDir\reports\audit-trail.html"
+```
 
-Write only into `reports\`. Do not touch the source, output or done folders.
+Read the reports back. Compare row counts and action outcomes with the verification
+and audit records. Confirm failures and pending review are visible, and that
+displayed titles survive HTML escaping. Give the report paths and any unresolved
+discrepancies to the caller.
+
+When a report says “Re-audit required”, request a fresh audit. Preserve user-edited reports. Use separate .md and .html outputs and compare the last successful audit time, per-store keyword changes and ordered EPUB author names across both reports.

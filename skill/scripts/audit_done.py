@@ -2,9 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-from common import FORMATS, load_json, save_json
+from datetime import datetime, timezone
+from archive_metadata import check_metadata
+from reconcile import original_state
+from verification_history import current_attempt, archive_proof
+from run_state import require_current
+from common import FORMATS, announce, iter_ebooks, load_json, save_json
+from preflight import library_path
+from run_state import Events, approved_plan, load_config, matches, record_destination, run_directory, run_lock, source_paths
+from verification_run import output_matches, report_index
 
 
 def _ebooks_under(root: Path, exclude: tuple[Path, ...] = ()) -> set[str]:
@@ -54,29 +63,116 @@ def audit(manifest: list[dict], verify_rows: list[dict], source_root: Path,
     return result
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("manifest", type=Path)
-    ap.add_argument("verify_report", type=Path)
-    ap.add_argument("--source", type=Path, required=True)
-    ap.add_argument("--done", type=Path, required=True)
-    ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("-o", "--report", type=Path, default=None)
-    args = ap.parse_args(argv)
-    result = audit(load_json(args.manifest), load_json(args.verify_report),
-                   args.source, args.done, args.output)
-    if args.report:
-        save_json(result, args.report)
-    if result["problems"]:
-        print("AUDIT FAILED: " + "; ".join(result["problems"]))
-        for key in ("missing_from_done", "still_in_source", "outputs_missing",
-                    "unverified", "unprocessed_source"):
-            for name in result[key][:10]:
-                print(f"  {key}: {name}")
+def audit_run(directory, config, manifest, rows):
+    require_current(config)
+    payload, digest = approved_plan(directory, config, manifest)
+    index = report_index(rows, payload, digest)
+    source, output = Path(config["source"]), Path(config["output"])
+    done = Path(config["done"]) if config["done"] else None
+    with run_lock(directory):
+        events = Events(directory, config["run_id"], digest)
+        attempt = current_attempt(directory, events, rows)
+        result = {key: [] for key in (
+            "missing_from_done", "still_in_source", "outputs_missing", "unverified",
+            "unprocessed_source", "orphan_done", "source_changed", "archive_changed",
+            "output_changed", "unexpected_output")
+        }
+        expected_output, expected_done = set(), set()
+        for name, row in index.items():
+            src = library_path(source, name)
+            fingerprint = row["source_sha256"]
+            if row["dst"]:
+                expected_output.add(row["dst"])
+                dst = library_path(output, row["dst"], portable=True)
+                if not dst.is_file():
+                    result["outputs_missing"].append(row["dst"])
+                elif not output_matches(row, events, output):
+                    result["output_changed"].append(row["dst"])
+            if not row["ok"]:
+                result["unverified"].append(name)
+            state = original_state(row, config, events)
+            if config["archive_mode"] == "archive" and row["action"] == "clean" and (
+                    row["ok"] or events.get(name, "archive_intent")):
+                expected_done.add(name)
+                archived = library_path(done, name)
+                archive_event = events.get(name, "archived")
+                if not archived.is_file():
+                    result["missing_from_done"].append(name)
+                elif not archive_event or not matches(archived, fingerprint):
+                    result["archive_changed"].append(name)
+                else:
+                    try:
+                        archive_proof(directory, events, row, archive_event)
+                        check_metadata(archived, archive_event["mtime_ns"])
+                    except (OSError, ValueError):
+                        result["archive_changed"].append(name)
+                restored = events.get(name, "restored")
+                if restored:
+                    try:
+                        if state != "restored":
+                            raise ValueError("restored copy missing or changed")
+                        check_metadata(src, archive_event["mtime_ns"])
+                    except (OSError, ValueError):
+                        result["source_changed"].append(name)
+                elif src.exists() and not restored:
+                    result["still_in_source"].append(name)
+            elif state == "conflict":
+                result["source_changed"].append(name)
+        result["unprocessed_source"] = sorted(source_paths(config) - set(index))
+        if output.is_dir():
+            result["unexpected_output"] = sorted(
+                {p.relative_to(output).as_posix() for p in iter_ebooks(output)} - expected_output
+            )
+        if done and done.is_dir():
+            result["orphan_done"] = sorted(
+                {p.relative_to(done).as_posix() for p in iter_ebooks(done)} - expected_done
+            )
+        result["problems"] = [f"{key}: {len(values)}" for key, values in result.items()
+                              if values and key != "orphan_done"]
+        now = datetime.now(timezone.utc).isoformat()
+        last_pass = None
+        if (directory / "audit.json").is_file():
+            previous = load_json(directory / "audit.json")
+            if previous.get("plan_sha256") == digest:
+                last_pass = previous.get("last_passed_at")
+        result.update(run_id=config["run_id"], plan_sha256=digest, audited_at=now,
+                      last_passed_at=last_pass if result["problems"] else now,
+                      event_sequence=events.sequence, attempt_id=attempt["attempt_id"],
+                      verification_sha256=attempt["verification_sha256"])
+        save_json(result, directory / "audit.json")
+        return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("verify_report", type=Path)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--done", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--run-dir", type=Path)
+    parser.add_argument("-o", "--report", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        directory = run_directory(args.run_dir, args.manifest)
+        if not directory:
+            raise ValueError("audit requires approved run evidence")
+        config = load_config(directory, source=args.source, done=args.done, output=args.output)
+        if args.report:
+            record_destination(args.report, directory, config, canonical="audit.json")
+        if args.verify_report.resolve() != directory / "verify_report.json":
+            raise ValueError("use the run's verify_report.json")
+        result = audit_run(directory, config, load_json(args.manifest), load_json(args.verify_report))
+        if args.report and args.report.resolve() != directory / "audit.json":
+            save_json(result, args.report)
+        for key, value in result.items():
+            if isinstance(value, list) and value and key not in {"problems", "orphan_done"}:
+                announce(f"{key}: {', '.join(value)}")
+        announce("Audit failed" if result["problems"] else "Audit passed")
+        return int(bool(result["problems"]))
+    except (ValueError, OSError, KeyError, RuntimeError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
         return 1
-    print(f"audit ok: {len(load_json(args.manifest))} entries accounted for"
-          + (f" ({len(result['orphan_done'])} orphan done files - informational)" if result["orphan_done"] else ""))
-    return 0
 
 
 if __name__ == "__main__":

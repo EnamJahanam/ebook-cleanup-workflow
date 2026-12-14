@@ -1,25 +1,19 @@
 # Setup prompt
 
-Paste this into an AI agent (or terminal assistant) on the new device.
+Paste this into an AI or terminal assistant on the new device.
 
 ---
 
-You are setting up my `pdf-cleanup` skill from my private GitHub repo `EnamJahanam/pdf-cleanup-workflow` on this machine. Do this step by step and stop if something fails.
+Set up my `pdf-cleanup` skill from the private GitHub repository
+`EnamJahanam/pdf-cleanup-workflow`.
 
-1. Check prerequisites: `git --version`, `gh auth status` (GitHub CLI must be logged in), `python --version` (3.10+). If `gh` is not authenticated, stop and ask me to run `gh auth login` first.
-2. Clone the repo somewhere temporary: `gh repo clone EnamJahanam/pdf-cleanup-workflow`
-3. Ask me whether to install the skill globally or for one project, then copy the `skill/` folder to:
-   - global: `~/.config/opencode/skills/pdf-cleanup/` (Windows: `%USERPROFILE%\.config\opencode\skills\pdf-cleanup\`)
-   - project: `<project>/.opencode/skills/pdf-cleanup/`
-   Keep the folder name `pdf-cleanup`.
-   If OpenCode V2 is in use, also install the bundled subagents:
-   `python <skill-dir>/scripts/install_agents.py --target <agents dir>` (project `.opencode/agents` or global `~/.config/opencode/agents`). The script checks `opencode --version` itself and skips on V1.
-4. Install the Python dependencies: `pip install -r <skill-dir>/requirements.txt` (pymupdf, pikepdf, ebooklib, lxml, pytest).
-5. Optional, only if I want MOBI/AZW3 metadata support: install Calibre (`winget install calibre.calibre` on Windows, or the official installer for my OS) and confirm `ebook-meta --version` works.
-6. Verify the install: run `python -m pytest tests/ -q` inside the skill directory and confirm 81 tests pass. Then confirm OpenCode lists the `pdf-cleanup` skill (reload or restart OpenCode if needed).
-7. Report back: where the skill was installed, whether the tests passed, whether Calibre/ebook-meta was found. Do not install or modify anything else on this machine.
+1. Check `git --version`, `gh auth status`, `python --version` (3.10–3.14), and `opencode --version`. If GitHub sign-in is required, tell me the authentication step.
+   Use the same OpenCode executable for installation and verification. If it is named `opencode2`, pass `--opencode opencode2` to the installer and discovery commands.
+2. Clone with `gh repo clone EnamJahanam/pdf-cleanup-workflow` into a staging directory. Record the commit with `git rev-parse HEAD`.
+3. Ask me which project or global installation to use and where to keep external run and update history. Project paths are `<project>/.opencode/skills/pdf-cleanup` and `<project>/.opencode/agents`. Global paths are `~/.config/opencode/skills/pdf-cleanup` and `~/.config/opencode/agents`. Use the [update prompt](UPDATE-PROMPT.md) if the installation already exists.
+4. From the checkout, create a clean candidate with `python -B tools/package_skill.py --output <staging-dir>`. Create a new virtual environment outside the active skill and install `<staging-dir>/pdf-cleanup/requirements.txt` using that environment's Python with `-m pip install -r`. Keep its Python path for future runs.
+5. Use that Python to run `tools/update_skill.py --candidate <staging-dir>/pdf-cleanup --skill <skill-dir> --agents <agents-dir> --history <external-history-dir> --revision <commit> --project <open-code-working-dir>`. It checks the required files and dependencies, exercises each CLI and a generated PDF in retain mode, then collects and runs the packaged tests before activation and OpenCode discovery. Stop on any failure. If either managed agent reports `CONFLICT`, preserve both files and review the edits with me. Restart OpenCode in the target project and run `python -B tools/check_discovery.py --project <open-code-working-dir> --skill <skill-dir>` from the checkout. Confirm the resolved file is the installed `SKILL.md`. On V2 require both bundled subagents as well.
+6. Check `ebook-meta --version` if Calibre is already installed. Install Calibre only when I ask for Kindle tagging. Report the installed path, revision, Python and OpenCode versions, test and discovery results, whether agents were installed, and the run-data location.
 
----
-
-Notes: the repo is private, so the other device must be logged in to GitHub as the same account. Alternatively, copy the `skill/` folder manually (USB/cloud) and skip the clone.
-
+Keep run records, previews, and reports in external per-run directories. The
+[skill playbook](skill/SKILL.md) describes the workflow and the approval step.

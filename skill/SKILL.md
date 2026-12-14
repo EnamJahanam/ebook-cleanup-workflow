@@ -1,243 +1,113 @@
 ---
-name: PDF Cleanup
-description: Clean, rename and tag a folder of PDF/EPUB/MOBI/AZW3 ebooks with accurate metadata (ISBN/ISSN) on copies, with mandatory verification. Use when the user wants an ebook/PDF library renamed, reorganized or metadata-enriched.
+name: pdf-cleanup
+description: Identify, rename, and tag a folder of PDF, EPUB, MOBI, or AZW3 ebooks on verified copies. Use when the user wants an ebook library organized or its metadata corrected.
 ---
 
 # PDF Cleanup
 
-Clean a folder of PDF/EPUB/MOBI/AZW3 files: accurate names from content, accurate
-metadata (including ISBN/ISSN), written to copies, verified before anything is
-reported as done.
+Use the scripts in this skill to collect evidence, propose one action per source, and verify the resulting files. The user approves the exact proposal before the scripts write library files. Follow [the naming, metadata, and manifest conventions](references/conventions.md).
 
-You are the runner. You identify, decide, verify and confirm; the scripts only do
-the mechanics.
+## Start a run
 
-## Setup
+Use Python 3.10–3.14 with the dependencies in `requirements.txt`. Activate the verified environment for these commands or use its Python executable. Use absolute paths to the skill scripts and run them from outside the installation. Choose a new run directory under a user-selected data folder, separate from the installation, source, output, and archive. Use a new dedicated output directory for each run. Reuse the recorded roots only when resuming that run.
 
-- Python deps: `pip install -r requirements.txt` (pymupdf, pikepdf, ebooklib, lxml, pytest).
-  Check with: `python -c "import fitz, pikepdf, ebooklib, lxml"`.
-- Kindle formats (MOBI/AZW3) need Calibre's `ebook-meta` on PATH. Without it those
-  files are still copied/renamed but their metadata is skipped (logged).
-- Subagents (OpenCode V2 only): `python scripts/install_agents.py --target <agents dir>`
-  installs `pdf-auditor` and `pdf-documenter`. It checks `opencode --version` first
-  and skips on V1, because the agent files use the V2 markdown format. Project:
-  `<project>/.opencode/agents`; global: `~/.config/opencode/agents`.
-- Run commands from this skill's base directory (the folder containing SKILL.md),
-  or prefix script paths with that directory. Examples use PowerShell.
-- Conventions (naming, manifest schema, metadata policy): `references/conventions.md`.
-- Self-check: `python -m pytest tests/ -q`.
+Use separate source, output and archive directories. Use storage that supports hard links for run records, reports, cleaned files, archived originals and any restore destination. Keep the `.pdf-cleanup-owner` file with any output being resumed.
 
-## Safety rules (never break these)
-
-1. **Copies only while processing.** `apply.py` writes exclusively under `--output`, and refuses an
-   output root inside the source root. Never modify, move or delete source files
-   *during processing*. The one sanctioned move is the post-verification archive
-   (Phase 7): originals that verified OK go into the done folder - moved, never deleted.
-2. **Human approval gate.** Show the manifest (or its summary) to the human and get
-   approval BEFORE running `apply.py`. No approval, no writes.
-3. **No guessing.** If identity, edition or identifier is uncertain, leave the
-   field empty or route the file to `_REVIEW/`. A wrong ISBN is worse than none.
-4. **Failures stop the report.** If `verify.py` exits non-zero, do not present the
-   batch as done; fix or re-run first and tell the human what failed.
-
-## Phase 1 - Inventory (read-only)
+Agree on `retain` (keep every original) or `archive` (move eligible originals after verification). Specify the mode during inventory. For Kindle metadata, set `--ebook-meta` during inventory when the executable is outside PATH. Without Calibre, the proposal uses `copy_only` for eligible Kindle titles and keeps their originals.
 
 ```powershell
-python scripts/inventory.py "<source folder>" -o work\inventory.json
+$scriptDir = 'C:\LibraryTools\pdf-cleanup\scripts'
+$source = 'C:\Library\Incoming'
+$runDir = 'C:\LibraryData\runs\sample-001'
+$manifest = "$runDir\manifest.json"
+$inventory = "$runDir\inventory.json"
+$verifyReport = "$runDir\verify_report.json"
+python "$scriptDir\inventory.py" $source --run-dir $runDir --output-root 'C:\Library\Cleaned-001' --archive-mode retain
 ```
 
-Review the JSON: page counts, existing metadata, first-page text, `error` fields.
-A non-empty `error` means the file could not be read; it will be routed to `_REVIEW/`.
+New runs use schema 2. A schema 1 directory supports historical reporting, status and explicit restore when the original archive is proven. Keep the entire old run together. To process more books, inventory the current sources into a separate run and approve a fresh preview. Never edit a saved schema number or delete an event to bypass a conflict.
 
-## Phase 2 - Exact duplicates (hash only)
+For archive mode, use `--archive-mode archive --done 'C:\Library\Archived'`. An empty inventory ends the run with no work.
+
+## Identify titles and review the proposal
 
 ```powershell
-python scripts/dedupe.py work\inventory.json -o work\dedupe_exact.json --csv work\dedupe_exact.csv
+python "$scriptDir\dedupe.py" $inventory -o "$runDir\exact.json" --csv "$runDir\exact.csv"
+python "$scriptDir\scan_ids.py" $inventory --source $source -o "$runDir\ids.json"
+python "$scriptDir\build_manifest.py" $inventory --ids "$runDir\ids.json" -o $manifest
 ```
 
-Only the `exact` groups matter at this stage: byte-identical files - keep one and move
-the losers to `_DUPLICATES-for-review\` (never delete). Ignore the `near` groups for
-now; they are re-run in Phase 5 with curated metadata. Tell the human which file was kept.
+Read the inventory, identifier candidates and duplicate groups. Curate every manifest row using the cover, title page, imprint, embedded metadata, and corroborating catalogue records. Record the evidence and the reason for review, copy-only, duplicate or hold decisions. Use `hold` for unreadable files and unresolved path conflicts. Use `review` when the bytes can be preserved but identity, title, issue, or edition still needs a decision.
 
-## Phase 3 - Identifiers
+Inspect only the pages needed for identification. Render incrementally to the run's `pages/` directory. Masked text, ambiguous scans, or images you cannot inspect require an explicit review reason. Read the actual rendered image before using it as evidence.
 
 ```powershell
-python scripts/scan_ids.py work\inventory.json --source "<source folder>" -o work\ids.json
+python "$scriptDir\render_pages.py" "$source\sample.pdf" --source-path "sample.pdf" --pages 1-3 -o "$runDir\pages"
 ```
 
-`ids.json` holds ISSN/ISBN printed inside the documents (strict: ISSN must follow
-the literal "ISSN", ISBN must pass the check digit).
-
-**Web access check** (before any online lookup)
-- Prefer the Exa or Firecrawl tools when this device provides them; only fall
-  back to the built-in web search when neither is available.
-- If no web tool exists, try `lookup_isbn.py` (plain HTTPS to Google Books /
-  Open Library).
-- If there is no network path at all, advise the human that Exa or Firecrawl
-  should be installed/configured for identifier lookups, and continue with
-  document-only identifiers - never guess.
-
-**Identifier policy**
-- ISBN: only from the document itself or an authoritative lookup (publisher, ISBN
-  database, library catalogue) matching title AND author. Never derive or invent.
-  Use `python scripts/lookup_isbn.py <isbn> -o work\lookups.json --cache work\isbn_cache.json`
-  to check an ISBN against Google Books / Open Library; reject any hit whose
-  title or author contradicts the document.
-- ISSN: only when printed in the issue. Magazines have no ISBN.
-- Self-published ebooks often have no ISBN; leave the field empty and say so.
-
-## Phase 3b - Vision rescue (image-only or broken text)
-
-You are vision-enabled: you see images natively. The file-reading tool is only the
-delivery mechanism - you are the one who looks at and analyses the page. Do not run
-OCR on something you can see.
-
-This is identification, not full reading: the goal is an accurate name and metadata,
-so render only the cover, title page and imprint/copyright page (where ISBN/ISSN
-live) - a handful of pages, never the whole document. `--auto` is capped by
-`--limit` (default 10).
+For ISBN lookup, compare both title and author with the document. Save provider matches and cache within the run. Treat an identifier checksum and provider availability as separate from evidence that the identifier belongs to this edition. Keep ISSN evidence from the issue itself. Supply the title and author
+as observed in the document. Compare provider records with the manifest evidence
+before accepting an identifier.
 
 ```powershell
-# only the pages that have no usable text layer
-python scripts/render_pages.py "<source folder>\file.pdf" --auto -o work\pages
-# or specific pages (cover, index, a sample to check OCR quality)
-python scripts/render_pages.py "<source folder>\file.pdf" --pages 1-3,120 --dpi 200 -o work\pages
+python "$scriptDir\lookup_isbn.py" $candidateIsbn --title $catalogueTitle --author $catalogueAuthor -o "$runDir\lookups.json" --cache "$runDir\isbn_cache.json"
+python "$scriptDir\dedupe.py" $inventory --manifest $manifest -o "$runDir\near.json" --csv "$runDir\near.csv"
+python "$scriptDir\preview.py" --run-dir $runDir
 ```
 
-Read the generated PNGs directly with your file-reading tool, then:
-- identify the document from its cover (title, issue/month, country, author) and
-  fill the manifest;
-- spot-check any machine OCR text against the rendered page before trusting it;
-- for a short document the human explicitly wants transcribed, do it as a separate
-  task and save the text as a sidecar - it is not part of metadata work;
-- record per page what you read, and flag pages you cannot read (blur, crop,
-  handwriting).
+Resolve duplicate suggestions with the user when the edition or keeper is uncertain. Keep each legitimate format and record the selected keeper for a duplicate. Show `reports/preview.html` with the digest, each destination and action, reasons, conflicts, copy-space estimate and intended archive moves. After any edit, build and show a new preview.
 
-**Honesty check:** before relying on vision, confirm one rendered page arrives as
-actual image content you can perceive (an image content part - a `data:` URI
-delivered as an image is fine, the provider decodes it). If the image arrives as
-plain text/base64 inside a JSON string instead, you cannot see it in this session
-- do not guess and never invent a title. In that case: say so, try machine OCR if
-it is installed (OCRmyPDF/Tesseract, PaddleOCR, or cloud OCR if configured), and
-otherwise mark the file `unverified image-only` in the manifest and the final
-report, and ask the human for the cover text.
+### Check evidence before approval
 
-Rules: never invent text you cannot see; 150 dpi is enough to read, raise it to
-300 for small print; rendered images stay under `work\`, never in the output library.
+- Cite inspected pages with entries such as `{"source":"rendered_page","page":1}` in the evidence list. Keep the images and their render records until publication. A change to any linked image requires another preview. Older attempts can still be audited or restored after the image cache is removed.
+- Check the printed context of each ISBN. Leave incidental or uncertain candidates in evidence. When explicitly selecting an ambiguous identifier, enter the edition evidence in `isbn_reason`. Keep each EPUB author as a separate string in `authors` and synchronize the semicolon-separated display field. An ampersand can be part of a single organization name.
+- Generated PDF keywords merge with existing tags. Check the Info and XMP changes separately. Choose `"keyword_mode":"replace"` only for deliberate replacement and review removals before approval.
+- Archive preview blocks an existing file in a destination directory path, Windows named streams or an inability to enumerate streams. Choose retain mode or an explicit non-archival action for affected originals. A hold blocks the archive batch. Preserve the original when its data cannot be transferred safely.
 
-## Phase 4 - Candidate manifest
+## Apply, verify and reconcile
+
+After the user approves the displayed digest, set `$approvedDigest` to that exact value. The digest records the proposed state alongside the approval decision. Stop the execution sequence if a command fails.
 
 ```powershell
-python scripts/build_manifest.py work\inventory.json -o work\manifest.json
+python "$scriptDir\preview.py" --run-dir $runDir --approve $approvedDigest
+python "$scriptDir\apply.py" $manifest --run-dir $runDir
+python "$scriptDir\verify.py" $manifest --run-dir $runDir
 ```
 
-Now curate `manifest.json` yourself: fix names, fill title/author/publisher/date/
-subject/keywords/isbn/issn per entry.
-
-- Books: `Books/<Author> - <Title>.<ext>`; all formats of one book share the base name.
-- Magazines: `Magazines/<Magazine> - <Issue info> (<Country>).pdf`.
-- Replace Windows-forbidden characters (`<>:"/\|?*`) with `-`.
-- Compare every name with the document's first pages/metadata: the filename must
-  describe what the document actually is.
-
-**Ambiguity rules** - stop and ask the human, or route to `_REVIEW/`:
-- regional editions sharing a magazine name (e.g. HWM Malaysia vs Philippines)
-- a filename date contradicting the document text
-- no usable text layer (image-only scan) - flag it; OCR is a separate workflow
-- conflicting author/title between cover and embedded metadata
-
-## Phase 5 - Near-duplicate review (after the manifest)
+Proceed with archival only in `archive` mode after successful batch verification. Use the recorded report from the same run. Inspect the dry run before moving originals. Only verified `clean` rows can be moved.
 
 ```powershell
-python scripts/dedupe.py work\inventory.json --manifest work\manifest.json -o work\dedupe_near.json --csv work\dedupe_near.csv
+python "$scriptDir\archive_done.py" $manifest $verifyReport --run-dir $runDir --dry-run
+python "$scriptDir\archive_done.py" $manifest $verifyReport --run-dir $runDir
 ```
 
-Titles, authors and ISBNs are curated now, so `near` groups are trustworthy candidates
-(same ISBN, or same normalized title+author). Decide per group: keep every format of one
-book, keep the best copy of one edition, move the rest to `_DUPLICATES-for-review\`.
-A page-count WARNING means different editions/issues - never merge those without reading
-them first.
-
-## Phase 6 - Apply (only after human approval)
+In both modes, run the audit. Reconcile the approved paths and observed file identities with the audit and verification files. Where the bundled OpenCode subagents are available, give the auditor the script directory and the same external run directory for independent review. Otherwise check the evidence and file samples directly.
 
 ```powershell
-python scripts/apply.py work\manifest.json --source "<source folder>" --output "<new folder>" --ebook-meta "<path to ebook-meta.exe>" --log work\apply_log.txt
+python "$scriptDir\audit_done.py" $manifest $verifyReport --run-dir $runDir
+python "$scriptDir\report.py" $manifest $inventory $verifyReport -o "$runDir\reports\cleanup-report.md"
+python "$scriptDir\make_audit_html.py" $manifest $inventory $verifyReport "$runDir\audit.json" -o "$runDir\reports\audit-trail.html"
 ```
 
-Use `--dry-run` first on large batches. Any `FAIL` line must be investigated before
-continuing; `SKIP ... kindle metadata` means Calibre was unavailable.
+Use observed outcomes when reporting success, failures, pending review, copied Kindle files, and archive counts. Reports are written under the same run's `reports/` directory. For incomplete runs, report the evidence available and the exact failing paths. Preserve event records and completed outputs.
 
-## Phase 7 - Verify (mandatory)
+## Resume or restore
 
-```powershell
-python scripts/verify.py work\manifest.json --source "<source folder>" --output "<new folder>" -o work\verify_report.json
-```
+Run `recover.py status --run-dir $runDir` before resuming. If the records and files reconcile, use `recover.py resume --run-dir $runDir`. Investigate conflicting files in place and preserve their evidence. Changes to the approved decisions require a new proposal and run.
 
-Exit code must be 0. Checks: output exists, PDF opens, page count unchanged, title
-matches the manifest, ISBN/ISSN present when set. On failure: compare the output
-with its original, fix, re-run. Never report success with failing verification.
+To restore a named archived original, use `recover.py restore --run-dir $runDir --src <original-relative-path>` to preview, then repeat with `--execute` after confirmation. Recovery retains the archived and cleaned copies. Re-run the audit and reports after recovery.
 
-### Archive originals (only after verification passes)
+### Rechecks and report ownership
 
-```powershell
-python scripts/archive_done.py work\manifest.json work\verify_report.json --source "<source folder>" --done "<done folder>" --dry-run
-```
+Every verification commits a separate attempt. Restore uses the proof recorded at archival, even if the cleaned output later fails. A new check or a restore makes an earlier audit stale. When the report says “Re-audit required”, run the audit again and regenerate both reports. The audit time describes a snapshot of the files.
 
-Review the `MOVE` list, then run it again without `--dry-run`. Only files that
-verified OK are moved, the done folder is created if missing, the original
-structure is preserved inside it, and nothing is overwritten or deleted.
-This is part of the standard workflow, not an optional extra: after a clean
-verification, always archive unless the human explicitly says to leave the
-originals in place.
+A missing or stale verification view can be reconstructed from the last committed attempt after inspecting status. Reconstruction keeps a copy of any existing view and does not certify changed files.
 
-## Phase 7b - Second-pass audit (independent agent)
+~~~powershell
+python "$scriptDir/recover.py" status --run-dir $runDir
+python "$scriptDir/recover.py" rebuild-report --run-dir $runDir
+~~~
 
-```powershell
-python scripts/audit_done.py work\manifest.json work\verify_report.json --source "<source folder>" --done "<done folder>" --output "<new folder>" -o work\audit.json
-```
+Stop on an unexplained conflict. Preserve the paths and hashes shown, including private retirement locations. A restored original stays in place on resume. Moving that original again requires a separately approved run. If a restore was interrupted, repeat the same named restore preview and execution after checking the archive.
 
-It cross-checks the three folders and flags: manifest files missing from `done\`,
-manifest files still sitting in the source folder, outputs missing from the cleaned
-folder, entries that never verified, and ebook files in the source that were never
-processed at all. `orphan_done` (old done files from earlier runs) is informational.
-
-Then have a **fresh agent** double-check the result - dispatch the `pdf-auditor`
-agent if it is installed (or any fresh subagent), otherwise re-read everything
-yourself with fresh eyes:
-- give it `audit.json`, `manifest.json` and a folder listing;
-- it must independently confirm the counts and spot-check at least 5 random
-  archived files (open them, compare cover/content with the manifest name);
-- any discrepancy it finds comes back to you for a fix and a re-run.
-Do not let it see your reasoning - it must re-derive from the files.
-
-## Phase 8b - Process documentation and HTML audit trail (independent agent)
-
-Dispatch a **fresh agent** - the `pdf-documenter` agent if it is installed (or any
-fresh subagent) - to document the run. It must work only from the work files, not
-from your recollection:
-
-1. It writes `reports\process-YYYY-MM-DD.md`: what was processed, the naming and
-   identifier decisions, anything skipped or routed to `_REVIEW/`, and the audit outcome.
-2. It generates the HTML audit trail:
-   ```powershell
-   python scripts/make_audit_html.py work\manifest.json work\inventory.json work\verify_report.json work\audit.json -o reports\audit-trail-YYYY-MM-DD.html
-   ```
-3. It reads the HTML back and checks: row counts match the manifest, failures are
-   visible, escaped titles are intact. It reports what it confirmed.
-
-The HTML is self-contained (inline CSS, no JS, no external assets) - safe to archive or share.
-
-## Phase 8 - Report and confirm
-
-```powershell
-python scripts/report.py work\manifest.json work\inventory.json work\verify_report.json -o reports\cleanup-report.md
-```
-
-Read `verify_report.json` yourself and confirm the counts. Then tell the human:
-files processed, renames, ISBNs added, anything skipped or routed to `_REVIEW/`,
-and where the report and cleaned files are.
-
-## Future extensions (separate workflows)
-
-OCR for image-only PDFs (OCRmyPDF + Tesseract), perceptual-similarity dedup
-(cover hashes), PDF/A conversion + veraPDF validation, archival checksums and backups.
+Use report extensions .md and .html. An unchanged report owned by the run can be refreshed. To replace another existing report, inspect it first and use --replace-report only with explicit authorization. This flag cannot override library, input or extension protections.

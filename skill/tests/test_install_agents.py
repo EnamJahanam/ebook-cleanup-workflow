@@ -1,3 +1,8 @@
+import hashlib
+import shutil
+import subprocess
+
+import pytest
 from install_agents import install_agents, is_v2, parse_major
 
 
@@ -39,11 +44,62 @@ def test_skip_on_v1(tmp_path):
 
 
 def test_dry_run_copies_nothing(tmp_path):
-    src = make_agents(tmp_path)
-    target = tmp_path / "target"
-    log = install_agents(src, target, "opencode v2.4.5", dry_run=True)
-    assert not target.exists()
-    assert all(l.startswith("MOVE ") for l in log)
+    source = make_agents(tmp_path)
+    target = tmp_path / "agents-installed"
+    target.mkdir()
+    existing = target / "pdf-auditor.md"
+    existing.write_bytes(b"local customization")
+    log = install_agents(source, target, "opencode v2.4.5", dry_run=True)
+    assert existing.read_bytes() == b"local customization"
+    assert not (target / "pdf-documenter.md").exists()
+    assert [line.split()[0] for line in log] == ["CONFLICT", "INSTALL"]
+
+
+def agent_hashes(target):
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in target.iterdir() if path.is_file()}
+
+
+def test_second_agent_failure_restores_existing_set(tmp_path, monkeypatch):
+    import install_agents as installer
+
+    source = make_agents(tmp_path)
+    target = tmp_path / "installed"
+    target.mkdir()
+    (target / "pdf-auditor.md").write_bytes(b"previous auditor")
+    (target / "pdf-documenter.md").write_bytes(b"previous documenter")
+    (target / "custom.md").write_bytes(b"unmanaged custom agent")
+    previous = shutil.copytree(target, tmp_path / "previous")
+    before = agent_hashes(target)
+    replace = installer.os.replace
+
+    def fail_replacing_documenter(staged, destination):
+        if destination.name == "pdf-documenter.md":
+            raise OSError("injected installation failure")
+        replace(staged, destination)
+
+    monkeypatch.setattr(installer.os, "replace", fail_replacing_documenter)
+    with pytest.raises(OSError, match="injected installation failure"):
+        install_agents(source, target, "opencode v2.4.5", previous_source=previous)
+    assert agent_hashes(target) == before
+    assert len(list(target.iterdir())) == 3
+
+
+def test_failed_discovery_removes_new_agent_and_restores_previous(tmp_path):
+    source = make_agents(tmp_path)
+    target = tmp_path / "installed"
+    target.mkdir()
+    (target / "pdf-auditor.md").write_bytes(b"previous auditor")
+    previous = shutil.copytree(target, tmp_path / "previous")
+    before = agent_hashes(target)
+
+    def failed_discovery():
+        assert (target / "pdf-documenter.md").is_file()
+        raise RuntimeError("discovery failed")
+
+    with pytest.raises(RuntimeError, match="discovery failed"):
+        install_agents(source, target, "2.4.5", check=failed_discovery, previous_source=previous)
+    assert agent_hashes(target) == before
 
 
 def test_resolve_prefers_cmd_shim_on_windows(monkeypatch):
@@ -53,3 +109,70 @@ def test_resolve_prefers_cmd_shim_on_windows(monkeypatch):
                         lambda n: f"C:/npm/{n}" if n in ("opencode.cmd", "opencode") else None)
     monkeypatch.setattr(install_agents.os, "name", "nt")
     assert install_agents.resolve_opencode("opencode") == "C:/npm/opencode.cmd"
+
+
+def test_previous_release_and_unchanged_agent(tmp_path):
+    source = make_agents(tmp_path)
+    target = shutil.copytree(source, tmp_path / "installed")
+    auditor = target / "pdf-auditor.md"
+    auditor.write_bytes(b"old")
+    previous = shutil.copytree(target, tmp_path / "pristine")
+    unchanged = target / "pdf-documenter.md"
+    before = unchanged.stat().st_ino
+    log = install_agents(source, target, "2.4.5", dry_run=True, previous_source=previous)
+    assert [line.split()[0] for line in log] == ["UPDATE", "UNCHANGED"]
+    assert auditor.read_bytes() == b"old"
+    install_agents(source, target, "2.4.5", previous_source=previous)
+    assert agent_hashes(source) == agent_hashes(target)
+    assert unchanged.stat().st_ino == before
+
+
+def test_second_agent_conflict_blocks_both_and_cli(tmp_path, monkeypatch, capsys):
+    import install_agents as installer
+
+    source = make_agents(tmp_path)
+    target = shutil.copytree(source, tmp_path / "installed")
+    (target / "pdf-auditor.md").write_bytes(b"old")
+    previous = shutil.copytree(target, tmp_path / "pristine")
+    (target / "pdf-documenter.md").write_bytes(b"custom")
+    before = agent_hashes(target)
+    with pytest.raises(OSError, match="local changes.*pdf-documenter"):
+        install_agents(source, target, "2.4.5", previous_source=previous)
+    monkeypatch.setattr(installer.subprocess, "run", lambda *a, **kw:
+                        subprocess.CompletedProcess([], 0, stdout="2.4.5"))
+    args = ["--target", str(target), "--previous-source", str(previous)]
+    for flags in (["--dry-run"], []):
+        assert installer.main([*args, *flags]) == 1
+        captured = capsys.readouterr()
+        assert "CONFLICT pdf-documenter.md" in captured.out + captured.err
+        assert agent_hashes(target) == before
+
+
+def test_late_agent_edit_rolls_back_first_agent(tmp_path, monkeypatch):
+    import install_agents as installer
+
+    source = make_agents(tmp_path)
+    target = tmp_path / "installed"
+    target.mkdir()
+    second = target / "pdf-documenter.md"
+    replace = installer.os.replace
+
+    def edit_second(staged, destination):
+        replace(staged, destination)
+        second.write_bytes(b"late edit")
+
+    monkeypatch.setattr(installer.os, "replace", edit_second)
+    with pytest.raises(OSError, match="pdf-documenter"):
+        install_agents(source, target, "2.4.5")
+    assert second.read_bytes() == b"late edit"
+    assert not (target / "pdf-auditor.md").exists()
+
+
+def test_previous_source_cannot_be_active_directory(tmp_path):
+    source = make_agents(tmp_path)
+    target = shutil.copytree(source, tmp_path / "installed")
+    custom = target / "pdf-auditor.md"
+    custom.write_bytes(b"custom")
+    with pytest.raises(OSError, match="pristine"):
+        install_agents(source, target, "2.4.5", previous_source=target)
+    assert custom.read_bytes() == b"custom"

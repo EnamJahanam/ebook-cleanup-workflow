@@ -1,29 +1,43 @@
-# pdf-cleanup-workflow
+# PDF Cleanup
 
-AI-executed workflow for cleaning a folder of PDF/EPUB/MOBI/AZW3 ebooks: accurate renaming from content, accurate metadata (including ISBN/ISSN), written to copies, with mandatory verification.
+Plan, rename, and tag a folder of PDF, EPUB, MOBI, and AZW3 ebooks. The skill writes changes to copies and checks the results before reporting them. The user approves the proposed actions and chooses whether to retain originals or archive independently verified clean entries.
 
-## Contents
+Use the [setup prompt](SETUP-PROMPT.md) on a new device and the [update prompt](UPDATE-PROMPT.md) for an existing OpenCode installation. The [skill playbook](skill/SKILL.md) describes a run from inventory to audit. Choose an external data directory for run records, rendered pages and reports.
 
-- `skill/` - the portable OpenCode skill (`pdf-cleanup`). Install by copying it into
-  `.opencode/skills/` (per project) or `~/.config/opencode/skills/` (global), then
-  `pip install -r skill/requirements.txt`.
-- `workflow/` - the development project: design (`DESIGN.md`), the playbook
-  (`WORKFLOW.md`), conventions (`README.md`), scripts, tests and the implementation
-  plan/ledger under `docs/`.
+## Test and package
 
-## Quick start
+Use Python 3.10–3.14 and a fresh virtual environment. From the checkout root:
 
 ```powershell
-cd skill
-pip install -r requirements.txt
-python -m pytest tests/ -q
+python -m pip install -r skill/requirements.txt
+python -m pip check
+python -B -m pytest --collect-only -q
+python -B -m pytest -q
+python -B tools/package_skill.py --output build/rehearsal
+python -B tools/qualify_release.py build/rehearsal/pdf-cleanup
 ```
 
-Then point an AI agent at `skill/SKILL.md` (or just ask for a PDF cleanup) with a
-folder of ebooks.
+Qualification runs in a temporary directory. It checks dependency versions, opens each CLI, cleans one generated PDF in retain mode, checks the audit and hashes, then collects and runs the packaged tests. A failed check blocks activation. The copied installer runs the same checks automatically.
 
-## Notes
+The package includes the canonical scripts, tests, requirements, references and bundled agents. When adding or removing a Python module, update `REQUIRED_FILES` in [the packager](tools/package_skill.py). Add new commands to `ENTRYPOINTS` in [the qualifier](tools/qualify_release.py). The [CI matrix](.github/workflows/tests.yml) checks both lists against the checkout on Windows and Linux.
 
-- Kindle formats (MOBI/AZW3) need Calibre's `ebook-meta` on PATH; without it those
-  files are copied and renamed but not retagged.
-- Originals are never modified: everything is written to a new output folder.
+## Kindle and OpenCode
+
+Calibre `ebook-meta` enables MOBI and AZW3 metadata writes and readback. Without Calibre, the preview can propose byte copies under the approved names, and their originals stay in the source. See [Calibre's command-line reference](https://manual.calibre-ebook.com/generated/en/ebook-meta.html).
+
+A Linux rehearsal with Calibre 8.5.0 verified metadata writes, archival and independent readback for generated MOBI and AZW3 files.
+
+OpenCode loads `pdf-cleanup` from a project or global [skills directory](https://opencode.ai/docs/skills/). The copied installer checks discovery before it commits the update. To check an existing project installation from this checkout, run the following with your project path.
+
+```powershell
+$project = "C:\path\to\project"
+python -B tools/check_discovery.py --project $project --skill "$project/.opencode/skills/pdf-cleanup"
+```
+
+For a global installation, keep the project argument and pass the installed skill directory under `~/.config/opencode/skills/`. Use `--opencode opencode2` if that is your V2 command. The check prints the resolved `SKILL.md` path on success and exits nonzero on failure.
+
+- V1 uses `--pure debug skill` and skips bundled agents.
+- V2 starts a private loopback server, waits up to 15 seconds for discovery after startup, and checks the project, skill ID, resolved file and both subagents. A [first read can return an empty catalog](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/services/plugin-startup.ts). Repeating `api --standalone skill.list` starts over each time.
+- For a linked V2 checkout, put a directory link named `pdf-cleanup` to the checkout's `skill/` under a dedicated directory and add that parent directory to the project's `skills` list. Linking `skill/` directly can register the ID `skill`.
+
+Windows rehearsals verified copied discovery on OpenCode 1.18.35 and project, global and linked discovery on 2.5.1. See the [qualification record](docs/2026-12-14-qualification.md).

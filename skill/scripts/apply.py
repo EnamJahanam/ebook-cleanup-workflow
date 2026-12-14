@@ -1,73 +1,183 @@
-"""Execute a manifest into an output folder: copy, rename, write metadata on the copies."""
+"""Stage and validate outputs before publishing any cleaned file."""
 from __future__ import annotations
 
 import argparse
-import shutil
+import sys
 from pathlib import Path
 
-from common import load_json, safe_join
-from metadata import write_epub_meta, write_kindle_meta, write_pdf_meta
+from common import announce, load_json, save_text, sha256_file
+from metadata import resolve_ebook_meta, write_epub_meta, write_kindle_meta, write_pdf_meta
+from preflight import checked_target, library_path, require_record_path, validate_batch
+from publish import discard_staging, publish_new, staged_copy
+from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, record_destination, recorded_tool, run_directory,
+                       run_lock, source_paths, require_current)
 
 
-def apply_manifest(manifest: list[dict], src_root: Path, out_root: Path,
-                   ebook_meta: str | None, dry_run: bool = False) -> list[str]:
+def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, events=None,
+                   done_root=None):
+    source, output = Path(src_root).resolve(), Path(out_root).resolve()
     log = []
-    src_r, out_r = Path(src_root).resolve(), Path(out_root).resolve()
-    if out_r == src_r or src_r in out_r.parents:
-        return [f"FAIL (config): output root {out_root} is inside source root {src_root}"]
-    seen: set[str] = set()
-    for entry in manifest:
+    try:
+        rows = validate_batch(manifest, source, output, require_sources=events is None,
+                              done_root=done_root)
+        tool = resolve_ebook_meta(ebook_meta)
+        operations = []
+        for row in rows:
+            path = library_path(source, row["src"])
+            action = row["action"]
+            prior = events.get(row["src"], "publish_intent") if events else None
+            if action == "hold":
+                operations.append((row, path, None, False))
+                continue
+            dst = library_path(output, row["dst"], portable=True)
+            exists = dst.exists()
+            if exists and not (prior and prior["dst"] == row["dst"] and
+                               matches(dst, prior["output_sha256"])):
+                raise ValueError(f"output already exists without matching run evidence: {dst}")
+            expected = row.get("source_sha256")
+            archived = events.get(row["src"], "archived") if events else None
+            if archived and done_root and not path.exists() and exists:
+                path = library_path(Path(done_root), row["src"])
+            if expected and not matches(path, expected):
+                raise ValueError(f"source fingerprint changed: {row['src']}")
+            if not path.is_file():
+                raise ValueError(f"source missing: {row['src']}")
+            if action == "clean" and path.suffix.lower() in (".mobi", ".azw3") and tool is None:
+                if events:
+                    raise ValueError(f"Kindle tool unavailable for approved clean action: {row['src']}")
+                row["action"] = "copy_only"
+            operations.append((row, path, dst, exists))
+    except (ValueError, OSError, RuntimeError) as exc:
+        return [f"FAIL: {exc}"]
+    from verify import verify_file
+
+    for row, source_path, dst, existing in operations:
+        src = row["src"]
+        if dst is None:
+            if events and not dry_run:
+                events.add(src, "held", reason=row.get("reason", "Unreadable or unresolved source"))
+            log.append(f"HELD {src}")
+            continue
+        if dry_run:
+            log.append(f"OK {row['dst']} (dry run)")
+            continue
         try:
-            dst_key = str(entry.get("dst", "")).lower()  # Windows paths are case-insensitive
-            src_path = safe_join(src_root, entry["src"])
-            dst_path = safe_join(out_root, entry["dst"])
-            if not src_path.is_file():
-                log.append(f"FAIL {entry['src']}: source missing")
+            if events:
+                discard_staging(dst, events.get(src, "apply_stage"))
+            if existing:
+                if not events.get(src, "published"):
+                    proof = events.get(src, "publish_intent")
+                    events.add(src, "published", dst=row["dst"], source_sha256=proof["source_sha256"],
+                               output_sha256=proof["output_sha256"])
+                log.append(f"OK {row['dst']} (already published)")
                 continue
-            if dst_key in seen:
-                log.append(f"FAIL {entry['src']}: duplicate destination {entry['dst']}")
-                continue
-            if dry_run:
-                seen.add(dst_key)
-                log.append(f"OK {entry['dst']} (dry run)")
-                continue
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_path, dst_path)
-            try:
-                suffix = dst_path.suffix.lower()
-                if suffix == ".pdf":
-                    write_pdf_meta(dst_path, entry)
-                elif suffix == ".epub":
-                    write_epub_meta(dst_path, entry)
-                elif suffix in (".mobi", ".azw3"):
-                    if not write_kindle_meta(dst_path, entry, ebook_meta):
-                        log.append(f"SKIP {entry['dst']}: kindle metadata (ebook-meta unavailable)")
-            except Exception:
-                dst_path.unlink(missing_ok=True)  # never leave a half-tagged output
-                raise
-            seen.add(dst_key)
-            log.append(f"OK {entry['dst']}")
-        except Exception as exc:  # one bad entry must not stop the batch
-            log.append(f"FAIL {entry['src']}: {exc}")
+            original_hash = row.get("source_sha256") or sha256_file(source_path)
+            def started(folder):
+                if events:
+                    events.add(src, "apply_stage", stage=str(folder))
+
+            with staged_copy(source_path, dst, opened=started) as staged:
+                if sha256_file(staged) != original_hash:
+                    raise ValueError("source changed during copy")
+                if row["action"] == "clean":
+                    if staged.suffix.lower() == ".pdf":
+                        write_pdf_meta(staged, row)
+                    elif staged.suffix.lower() == ".epub":
+                        write_epub_meta(staged, row)
+                    elif not write_kindle_meta(staged, row, tool):
+                        raise ValueError("Kindle metadata tool went away")
+                result = verify_file(source_path, staged, row, tool)
+                if not result["ok"]:
+                    raise ValueError("; ".join(result["problems"]))
+                if not matches(source_path, original_hash):
+                    raise ValueError("source changed during processing")
+                final_hash = sha256_file(staged)
+                if result["output_sha256"] != final_hash:
+                    raise ValueError("staged output changed after verification")
+                evidence = {"dst": row["dst"], "source_sha256": original_hash, "output_sha256": final_hash}
+                if events:
+                    events.add(src, "publish_intent", **evidence)
+                if checked_target(output, row["dst"], portable=True) != dst:
+                    raise ValueError("output path changed during processing")
+                publish_new(staged, dst)
+                if not matches(dst, final_hash):
+                    raise ValueError("published file changed")
+                if events:
+                    events.add(src, "published", **evidence)
+            status = {"review": "REVIEW", "duplicate": "DUPLICATE", "copy_only": "COPIED"}.get(row["action"], "OK")
+            log.append(f"{status} {row['dst']}")
+        except Exception as exc:
+            if events:
+                events.add(src, "apply_failed", dst=row["dst"], error=str(exc))
+            log.append(f"FAIL {src}: {exc}")
     return log
+
+
+def apply_run(directory, config, manifest, ebook_meta=None, dry_run=False):
+    require_current(config)
+    if dry_run:
+        payload = prepare(directory, config, manifest)
+        return apply_manifest(payload["entries"], config["source"], config["output"],
+                              recorded_tool(config, ebook_meta), True, done_root=config["done"])
+    payload, digest = approved_plan(directory, config, manifest)
+    tool = recorded_tool(config, ebook_meta)
+    with run_lock(directory):
+        events = Events(directory, config["run_id"], digest)
+        if not any(events.get(row["src"], "published") for row in payload["entries"]):
+            from preview import visual_evidence
+            if visual_evidence(directory, payload["entries"]) != payload["visual_evidence"]:
+                raise ValueError("visual evidence changed after approval")
+        planned = {row["src"] for row in payload["entries"]}
+        observed = source_paths(config)
+        if observed - planned:
+            raise ValueError("new inputs appeared after inventory")
+        for row in payload["entries"]:
+            src = row["src"]
+            if row["action"] != "hold" and src not in observed:
+                archived = events.get(src, "archived")
+                if not archived or not config["done"]:
+                    raise ValueError(f"source missing: {src}")
+            if row["action"] != "hold" and src in observed and not matches(
+                    library_path(Path(config["source"]), src), row["source_sha256"]):
+                raise ValueError(f"source fingerprint changed: {src}")
+        if any(row["dst"] for row in payload["entries"]):
+            claim_output(config["output"], config["run_id"], digest)
+        return apply_manifest(payload["entries"], config["source"], config["output"], tool,
+                              events=events, done_root=config["done"])
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("manifest", type=Path)
-    ap.add_argument("--source", type=Path, required=True)
-    ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("--ebook-meta", default=None, help="path to Calibre ebook-meta executable")
+    ap.add_argument("--source", type=Path)
+    ap.add_argument("--output", type=Path)
+    ap.add_argument("--run-dir", type=Path)
+    ap.add_argument("--ebook-meta")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--log", type=Path, default=None)
+    ap.add_argument("--log", type=Path)
     args = ap.parse_args(argv)
-    log = apply_manifest(load_json(args.manifest), args.source, args.output,
-                         args.ebook_meta, args.dry_run)
-    text = "\n".join(log)
-    print(text)
-    if args.log:
-        args.log.write_text(text, encoding="utf-8")
-    return 1 if any(l.startswith("FAIL") for l in log) else 0
+    try:
+        directory = run_directory(args.run_dir, args.manifest)
+        rows = load_json(args.manifest)
+        if directory:
+            config = load_config(directory, source=args.source, output=args.output)
+            if args.log:
+                record_destination(args.log, directory, config)
+            log = apply_run(directory, config, rows, args.ebook_meta, args.dry_run)
+        else:
+            if not args.dry_run or not args.source or not args.output:
+                raise ValueError("mutating apply requires an approved --run-dir. See preview.py --help.")
+            if args.log:
+                require_record_path(args.log, args.source, args.output)
+            log = apply_manifest(rows, args.source, args.output, args.ebook_meta, True)
+        message = "\n".join(log) if log else "No ebooks to apply"
+        if args.log:
+            save_text(message, args.log)
+        announce(message)
+        return 1 if any(line.startswith(("FAIL", "HELD")) for line in log) else 0
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

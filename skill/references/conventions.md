@@ -1,49 +1,22 @@
-# PDF workflow
+# Ebook cleanup conventions
 
-AI-executed workflow for cleaning a folder of PDF/EPUB/MOBI/AZW3 files: accurate
-renaming from content, accurate metadata (including ISBN/ISSN), on copies, with
-mandatory verification.
+## Run records
 
-Read `WORKFLOW.md` for the playbook the AI follows and `DESIGN.md` for the design.
+Choose separate paths for the installation, source, cleaned output, archive, and data. A run directory holds `run.json` (roots, mode, and capabilities), `inventory.json` (initial identities and read errors), `manifest.json` (editable decisions), `preview.json`, `approved.json`, `events/`, `verify_report.json`, `audit.json`, `pages/`, and `reports/`. Reports are `preview.html`, `cleanup-report.md`, and `audit-trail.html`. Retain each run's records together.
 
-## Layout
+## Manifest
 
-```
-PDF workflow/
-  WORKFLOW.md      # the playbook (phases, gates, stop-and-ask rules)
-  DESIGN.md        # design decisions
-  scripts/
-    common.py      # shared constants/helpers (paths, json, hashing, ISBN, safe paths)
-    inventory.py   # scan a folder -> inventory.json
-    dedupe.py      # exact + near-duplicate review list (never deletes)
-    scan_ids.py    # extract ISSN/ISBN from PDF text -> ids.json
-    lookup_isbn.py # verify an ISBN against Google Books / Open Library (cached)
-    render_pages.py # render pages to PNG for vision-enabled AI reading
-    build_manifest.py  # inventory -> candidate manifest.json (AI curates it)
-    metadata.py    # format-specific metadata readers/writers (PDF/EPUB/Kindle)
-    apply.py       # execute manifest into an output folder (copies only)
-    verify.py      # check outputs against originals + manifest
-    archive_done.py # move verified originals into a done folder
-    audit_done.py  # second-pass cross-check of source/done/output
-    make_audit_html.py # self-contained HTML audit trail
-    install_agents.py  # install the bundled subagents (OpenCode V2 only)
-    report.py      # before/after change report
-  agents/
-    pdf-auditor.md     # independent second-pass auditor (read-only)
-    pdf-documenter.md  # writes the process doc + HTML audit trail
-  tests/           # pytest suite (generated fixtures, no network)
-  docs/superpowers/plans/  # implementation plan
-```
-
-## Manifest schema
-
-One JSON array entry per file:
+The JSON array has one entry per original path, including identical files at different paths. Book and magazine `type` describe the content. The `action` controls how a row is processed. Use relative paths with forward slashes. The inventory supplies `source_sha256`. Use empty metadata values for unknown fields.
 
 ```json
 {
-  "src": "relative/source/path.pdf",
+  "src": "Incoming title.pdf",
   "dst": "Books/Author - Title.pdf",
   "type": "book",
+  "action": "clean",
+  "reason": "Title and author confirmed on the title page",
+  "source_sha256": "<hash recorded in inventory.json>",
+  "evidence": [{"source": "title page", "page": 2}],
   "title": "Title",
   "author": "Author",
   "publisher": "Publisher",
@@ -55,32 +28,41 @@ One JSON array entry per file:
 }
 ```
 
-`type` is `book`, `magazine` or `review`. Empty strings mean "unknown" - never fill
-them with guesses.
+| Action | Output and observed outcome | Original |
+| --- | --- | --- |
+| `clean` | Tagged copy with content and metadata readback, `verified` on success | Eligible after the batch passes in archive mode |
+| `review` | Byte-identical copy under `_REVIEW/` with reason, `review` | Retained |
+| `duplicate` | Byte-identical copy under `_DUPLICATES-for-review/` with the selected `keeper_src`, `duplicate` | Retained |
+| `copy_only` | Byte-identical copy at the approved destination, `copied` | Retained |
+| `hold` | No output, `held` with reason | Retained and archival blocked |
 
-## Naming conventions
+A failure is recorded as `failed`. `ok` is success of the specified action. An older array manifest can supply proposals. A legacy `type: review` maps to `review`. Refresh source hashes through inventory and approve the displayed proposal for the current run. Use a current bound report to authorize archival.
 
-- Books: `Author - Title.ext`; every format of the same book shares the base name.
-- Magazines: `Magazine - Issue info (Country).pdf`, e.g. `T3 - October 2016 (UK).pdf`.
-- No `<>:"/\|?*` (Windows), no double spaces.
+## Naming
 
-## Metadata field policy
+- Books use `Books/Author - Title.ext`. Keep the same base name across legitimate formats, with a separate manifest row for each path.
+- Magazines use `Magazines/Magazine - Issue info (Country).pdf` where the country is evidenced, for example `Magazines/T3 - October 2016 (UK).pdf`.
+- Use Unicode names with consistent spelling and spacing. Choose safe components across Windows and Linux. Avoid reserved device names, forbidden characters, trailing spaces or dots, and names that collide under Unicode or case normalization.
+- Use the cover and imprint to resolve conflicts over region, issue, edition, date or creator. Preserve disagreements in the evidence and route the file for review.
 
-- **PDF**: Info dictionary gets title/author/subject/keywords; XMP gets
-  `dc:title`, `dc:creator`, `dc:description`, `pdf:Keywords`, `dc:identifier`
-  (`urn:isbn:...`) and `dc:publisher`; the ISBN also goes in Info `/ISBN`.
-  Existing creator/producer/dates are preserved.
-- **EPUB**: OPF `dc:title`, `dc:creator`, `dc:publisher`, `dc:date`, `dc:subject`,
-  and an extra `dc:identifier` `urn:isbn:...` when the ISBN is known.
-- **MOBI/AZW3**: via Calibre `ebook-meta` (title, authors, publisher, ISBN, date,
-  comments, tags). If Calibre is unavailable the file is copied with a skip note.
+## Metadata and verification
 
-Identifiers are only written when verified. ISSN only when printed in the issue;
-ISBN only from the document or an authoritative lookup matching title and author.
+- PDF updates supported Info and XMP fields. Verification compares both stores where applicable and checks page content. Treat readback or page-content changes as failures.
+- EPUB uses the package declared in `META-INF/container.xml`. Verification checks the requested metadata, manifest and spine, and the contents of each unchanged archive member.
+- Kindle metadata is written with Calibre `ebook-meta` when available and checked through a separate readback. Without Calibre, `copy_only` verifies byte identity and records the skipped metadata.
+- Write ISBN only with credible title and author or edition evidence. Record ISSN printed in the issue. Preserve the source and page for identifiers and unresolved conflicts.
+- Duplicate suggestions are candidates for review. Consider identifier provenance, material title differences, edition, reading content, quality and format before selecting a keeper.
 
-## Running the tests
+## Schema 2 and recovery
 
-```powershell
-cd "PDF workflow"
-python -m pytest tests/ -v
-```
+Keep verifications/, report_history/ and events/ alongside the other records. Each verification attempt has a unique ID and a digest covering the result and its time. The verification_completed event commits that attempt. verify_report.json is a replaceable view of the latest committed rows. Rebuild a damaged view with recover.py rebuild-report after checking status. Preserve the immutable attempts. Archive intent and completion refer to the original passing attempt.
+
+Audit evidence records the attempt ID, digest, event sequence and time. Regenerate stale audits after rechecks, moves and restores. Reports can refresh only owned, unchanged outputs automatically. An old schema 1 archive needs its approved plan, matching archive events, live bytes and a vacant path for restoration. Preserve ambiguous legacy interruptions for manual review.
+
+Archive and restore preserve the main file bytes and modification time. On Windows, named streams or enumeration failures block the move. File permissions, creation times, ownership and other filesystem attributes are outside this guarantee. Keep backups that preserve those properties if needed.
+
+## Evidence fields
+
+Use an ordered authors array for EPUB creators. For one corporate name use ["Research & Development Council"]. Keep author equal to the names joined with a semicolon and a space. Existing roles and refinements must still refer to the intended creators. A PDF keyword_mode of merge appends missing tags independently to each store. An explicit replace permits removals listed in the preview.
+
+The identifier evidence includes printed context. An incidental ISBN stays a candidate. Record isbn_reason when resolving an ambiguous manual selection. Cite a rendered page with {"source":"rendered_page","page":1} in evidence. Approval binds source identity, settings, selected pages and image hashes. Keep references in the frozen approval for subsequent recovery.

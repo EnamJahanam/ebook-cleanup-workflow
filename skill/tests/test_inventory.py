@@ -1,4 +1,4 @@
-import fitz
+import pymupdf as fitz
 
 from inventory import inventory_dir
 
@@ -36,3 +36,9 @@ def test_inventory_corrupt_pdf_records_error(tmp_path):
     (src / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
     inv = inventory_dir(src)
     assert inv[0]["error"]                                          # error recorded, no raise
+
+
+def test_missing_source_is_an_error(tmp_path):
+    import pytest
+    with pytest.raises(FileNotFoundError):
+        inventory_dir(tmp_path / "absent")

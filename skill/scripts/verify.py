@@ -2,93 +2,442 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+import zipfile
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
-from common import isbn13, load_json, safe_join, save_json
-from metadata import read_epub_meta
+from common import announce, isbn13, load_json, save_json, sha256_file
+from epub_package import NS, EpubPackage
+from metadata import (
+    METADATA_FIELDS, _pdf_document, epub_authors, has_exact_issn_markers, issn_markers, keywords_with_issn,
+    keyword_changes, keyword_tokens, normalized, observe_epub, read_kindle_meta, read_pdf_stores,
+    resolve_ebook_meta, split_creators,
+)
+from preflight import action_for, library_path, require_record_path, validate_batch
+
+COPY_OUTCOMES = {"review": "review", "duplicate": "duplicate", "copy_only": "copied"}
+KINDLE_EXTENSIONS = {".azw3", ".mobi"}
+PDF_TILE_SIZE = 1024
 
 
-def _verify_pdf(src: Path, dst: Path, entry: dict) -> list[str]:
-    problems = []
+def _record_field(result, field, checks, *, requested):
+    mismatches = [label for label, matches in checks if not matches]
+    if mismatches:
+        result["field_status"][field] = "failed"
+        result["problems"].extend(f"{name} {field} mismatch" for name in mismatches)
+    elif requested:
+        result["field_status"][field] = "confirmed"
+    elif result["observed_before"].get(field):
+        result["field_status"][field] = "preserved"
+
+
+def _render_digest(page) -> str:
+    rect = page.rect
+    if not rect.is_valid or rect.is_empty:
+        raise ValueError("page bounds cannot be rendered")
+    display = page.get_displaylist(annots=True)
+    digest = hashlib.sha256()
+    for top in range(math.floor(rect.y0), math.ceil(rect.y1), PDF_TILE_SIZE):
+        for left in range(math.floor(rect.x0), math.ceil(rect.x1), PDF_TILE_SIZE):
+            clip = fitz.Rect(left, top, left + PDF_TILE_SIZE, top + PDF_TILE_SIZE) & rect
+            tile = display.get_pixmap(colorspace=fitz.csRGB, alpha=False, clip=clip)
+            digest.update(str(tile.irect).encode("ascii"))
+            digest.update(tile.samples_mv)
+    return digest.hexdigest()
+
+
+def _text_digest(page) -> str:
+    data = json.dumps(page.get_texttrace(), sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(data.encode("ascii")).hexdigest()
+
+
+def _compare_pdf_pages(src, dst, result):
+    pages = []
+    result["content_checks"]["pdf_pages"] = pages
+    with _pdf_document(src) as original, _pdf_document(dst) as output:
+        result["content_checks"]["page_counts"] = [original.page_count, output.page_count]
+        if not original.page_count or original.page_count != output.page_count:
+            result["problems"].append(f"page count mismatch: {original.page_count} -> {output.page_count}")
+            return
+        for number in range(original.page_count):
+            before, after = original[number], output[number]
+            page_evidence = {"page": number + 1}
+            pages.append(page_evidence)
+            if (tuple(before.rect), tuple(before.mediabox), tuple(before.cropbox), before.rotation) != (
+                    tuple(after.rect), tuple(after.mediabox), tuple(after.cropbox), after.rotation):
+                result["problems"].append(f"page {number + 1} geometry or rotation changed")
+                continue
+            page_evidence["geometry"] = "confirmed"
+            for name, fingerprint in (("rendering", _render_digest), ("text layer", _text_digest)):
+                first, second = fingerprint(before), fingerprint(after)
+                page_evidence[name] = {"before_sha256": first, "after_sha256": second}
+                if first != second:
+                    result["problems"].append(f"page {number + 1} {name} changed")
+
+
+def _pdf_isbns(info, xmp) -> list[str]:
+    values = [info["isbn"], *xmp["dc:identifier"], *xmp["xmp:Identifier"]]
+    return sorted({isbn for value in values if (isbn := isbn13(value))})
+
+
+def _pdf_observed(info, xmp) -> dict:
+    authors = split_creators(info["author"]) or xmp["author"]
+    return {
+        "title": info["title"] or xmp["title"], "author": authors, "publisher": xmp["publisher"],
+        "subject": info["subject"] or xmp["subject"], "keywords": info["keywords"] or xmp["keywords"],
+        "isbn": _pdf_isbns(info, xmp), "issn": sorted(set(issn_markers(info["keywords"]) +
+                                                      issn_markers(xmp["keywords"]))),
+        "info": info, "xmp": xmp,
+    }
+
+
+def _expected_keywords(original, entry):
+    # Reconstruct the required order and membership from the source, independently of the writer.
+    requested = entry.get("keywords") or ""
+    mode = entry.get("keyword_mode")
+    if mode == "merge":
+        tokens = []
+        seen = set()
+        for tag in keyword_tokens(original) + keyword_tokens(requested):
+            if tag.casefold() not in seen:
+                tokens.append(tag)
+                seen.add(tag.casefold())
+        text = "; ".join(tokens)
+    elif mode == "replace":
+        text = requested
+    elif "keyword_mode" not in entry:
+        text = requested or original
+    else:
+        raise ValueError("invalid keyword_mode")
+    return keywords_with_issn(text, entry.get("issn") or [])
+
+
+def _verify_pdf(src, dst, entry, result):
+    old_info, old_xmp, old_protection = read_pdf_stores(src)
+    result["observed_before"] = _pdf_observed(old_info, old_xmp)
+    info, xmp, protection = read_pdf_stores(dst)
+    result["observed_after"] = _pdf_observed(info, xmp)
+    issns = entry.get("issn") or []
+
+    expected_info = _expected_keywords(old_info["keywords"], entry)
+    expected_xmp = _expected_keywords(old_xmp["keywords"], entry)
+    for field in ("title", "author", "subject", "keywords"):
+        request = entry.get(field)
+        if field == "author" and request:
+            expected = [normalized(author) for author in split_creators(request)]
+            match = [normalized(author) for author in split_creators(info[field])] == expected
+            xmp_match = [normalized(author) for author in xmp[field]] == expected
+        elif field == "keywords":
+            request = request or entry.get("keyword_mode") == "replace"
+            match = normalized(info[field]) == normalized(expected_info)
+            xmp_match = normalized(xmp[field]) == normalized(expected_xmp)
+        elif request:
+            match = normalized(info[field]) == normalized(request)
+            xmp_match = normalized(xmp[field]) == normalized(request)
+        else:
+            match, xmp_match = info[field] == old_info[field], xmp[field] == old_xmp[field]
+        _record_field(result, field, [("PDF Info", match), ("PDF XMP", xmp_match)], requested=request)
+
+    publisher = entry.get("publisher")
+    _record_field(result, "publisher", [("PDF XMP", [normalized(v) for v in xmp["publisher"]]
+                                        == [normalized(publisher)] if publisher
+                                        else xmp["publisher"] == old_xmp["publisher"])],
+                  requested=publisher)
+    isbn = isbn13(entry.get("isbn"))
+    xmp_ids = xmp["dc:identifier"] + xmp["xmp:Identifier"]
+    if entry.get("isbn"):
+        checks = [
+            ("PDF Info", isbn is not None and isbn13(info["isbn"]) == isbn),
+            ("PDF XMP", isbn is not None and {value for item in xmp_ids if (value := isbn13(item))} == {isbn}),
+        ]
+    else:
+        checks = [("PDF Info", info["isbn"] == old_info["isbn"]),
+                  ("PDF XMP", xmp_ids == old_xmp["dc:identifier"] + old_xmp["xmp:Identifier"])]
+    _record_field(result, "isbn", checks, requested=entry.get("isbn"))
+    for key in ("dc:identifier", "xmp:Identifier"):
+        if [v for v in xmp[key] if not isbn13(v)] != [v for v in old_xmp[key] if not isbn13(v)]:
+            result["problems"].append(f"PDF XMP unrelated identifiers changed in {key}")
+    checks = []
+    result["keyword_changes"] = {}
+    for name, store, old, expected in (("Info", info, old_info, expected_info), ("XMP", xmp, old_xmp, expected_xmp)):
+        changes = keyword_changes(old["keywords"], store["keywords"])
+        result["keyword_changes"][name] = changes
+        matches = (has_exact_issn_markers(store["keywords"], issns)
+                   and issn_markers(store["keywords"]) == issn_markers(expected))
+        checks.append((f"PDF {name}", matches))
+    marker_edits = any(c["issn_removed"] or c["issn_added"] for c in result["keyword_changes"].values())
+    _record_field(result, "issn", checks, requested=issns or marker_edits)
+
+    for label, old, current, fields in (
+        ("PDF Info", old_info, info, ("creator_tool", "producer", "created", "modified")),
+        ("PDF XMP", old_xmp, xmp, ("creator_tool", "producer", "created", "modified", "metadata_date", "date")),
+    ):
+        for field in fields:
+            if old[field] != current[field]:
+                result["problems"].append(f"{label} original {field} changed")
+    if entry.get("date"):
+        result["field_status"]["date"] = "unsupported"
+    elif old_xmp["date"] or xmp["date"]:
+        result["field_status"]["date"] = "preserved" if old_xmp["date"] == xmp["date"] else "failed"
+    if old_protection != protection:
+        result["problems"].append("PDF encryption changed")
+    _compare_pdf_pages(src, dst, result)
+
+
+def _epub_elements(elements):
+    return [(el.tag, sorted(el.attrib.items()), "".join(el.itertext())) for el in elements]
+
+
+def _epub_protected(package):
+    authors = set(package.authors())
+    refinements = [el for el in package.metadata.findall("opf:meta", NS)
+                   if el.get("refines") or el.get("property") != "dcterms:modified"]
+    return {
+        "package identifier": _epub_elements(el for el in package.elements("identifier")
+                                             if el.get("id") == package.unique_identifier),
+        "unrelated identifiers": _epub_elements(el for el in package.elements("identifier")
+                                               if not isbn13("".join(el.itertext()))),
+        "language": _epub_elements(package.elements("language")),
+        "non-author contributors": _epub_elements([
+            *package.elements("contributor"), *(el for el in package.elements("creator") if el not in authors)
+        ]),
+        "metadata refinements": _epub_elements(refinements),
+        "catalogued metadata element IDs":
+            set((el.tag, el.get("id"), tuple(sorted(el.attrib.items()))) for el in package.metadata
+                if el.get("id") and not (el.tag == f"{{{NS['dc']}}}identifier"
+                                        and isbn13("".join(el.itertext())))),
+    }
+
+
+def _verify_epub(src, dst, entry, result):
+    with zipfile.ZipFile(src) as old_zip, zipfile.ZipFile(dst) as new_zip:
+        source = EpubPackage(old_zip, entry.get("epub_rootfile"))
+        before = observe_epub(source)
+        result["observed_before"] = before
+        output = EpubPackage(new_zip, entry.get("epub_rootfile"))
+        after = observe_epub(output)
+        result["observed_after"] = after
+        if source.name != output.name or source.root.attrib != output.root.attrib:
+            result["problems"].append("EPUB declared package changed")
+        for structure, signature in (("manifest", "manifest_signature"), ("spine", "spine_signature")):
+            matches = getattr(source, signature) == getattr(output, signature)
+            result["content_checks"][f"epub_{structure}"] = matches
+            if not matches:
+                result["problems"].append(f"EPUB {structure} changed")
+        before_hashes, after_hashes = source.member_hashes(), output.member_hashes()
+        result["content_checks"]["epub_members"] = len(before_hashes)
+        for member in sorted(before_hashes.keys() | after_hashes.keys()):
+            if before_hashes.get(member) != after_hashes.get(member):
+                result["problems"].append(f"EPUB member changed or missing: {member}")
+        if old_zip.comment != new_zip.comment:
+            result["problems"].append("EPUB ZIP comment changed")
+        before_protected, after_protected = _epub_protected(source), _epub_protected(output)
+        for name, value in before_protected.items():
+            if value != after_protected[name]:
+                result["problems"].append(f"EPUB {name} changed")
+        source_titles, output_titles = source.titles(), output.titles()
+        unrelated_titles = lambda package, titles: _epub_elements(
+            el for el in package.elements("title") if el not in titles)
+        if unrelated_titles(source, source_titles) != unrelated_titles(output, output_titles):
+            result["problems"].append("EPUB additional titles changed")
+        if output.version.startswith("3.") and not any(
+            el.get("property") == "dcterms:modified" and not el.get("refines")
+            and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", el.text or "")
+            for el in output.metadata.findall("opf:meta", NS)
+        ):
+            result["problems"].append("EPUB modification timestamp is missing or malformed")
+
+    for field in ("title", "author", "publisher", "date", "subject", "isbn"):
+        request = entry.get(field)
+        if field == "title" and request:
+            expected = normalized(request)
+            if output_titles[1] is not None and ": " in expected:
+                matches = after["full_title"] == expected
+            else:
+                matches = after["title"] == expected and after["subtitle"] == before["subtitle"]
+        elif field == "title":
+            matches = before["full_title"] == after["full_title"]
+        elif field == "author":
+            request = epub_authors(entry, before["author"])
+            matches = after[field] == ([normalized(name) for name in request] or before["author"])
+        elif field == "isbn" and request:
+            matches = isbn13(request) in after[field]
+        else:
+            matches = after[field] == (normalized(request) if request else before[field])
+        _record_field(result, field, [("EPUB OPF", matches)], requested=request)
+    for field in ("keywords", "issn"):
+        result["field_status"][field] = "unsupported" if entry.get(field) else "unknown"
+
+
+def _kindle_date_matches(actual, request):
+    if not re.fullmatch(r"\d{4}(?:-\d{2})?(?:-\d{2})?", request):
+        return actual == request
+    return (actual == request or (actual.startswith(request)
+                                 and actual[len(request):len(request) + 1] in {"-", "T", " "}))
+
+
+def _verify_kindle(src, dst, entry, ebook_meta, result):
+    executable = resolve_ebook_meta(ebook_meta)
+    if executable is None:
+        raise ValueError("ebook-meta unavailable for Kindle readback")
+    before = read_kindle_meta(src, executable)
+    result["observed_before"] = before
+    after = read_kindle_meta(dst, executable)
+    result["observed_after"] = after
+    result["content_checks"]["kindle_calibre_reopen"] = True
+    for field in ("title", "author", "publisher", "date", "subject", "keywords", "isbn"):
+        request = entry.get(field)
+        if field == "author" and request:
+            matches = after[field] == [normalized(name) for name in split_creators(request)]
+        elif field == "isbn" and request:
+            matches = isbn13(request) in after[field]
+        elif field == "keywords":
+            expected = {normalized(value) for value in re.split(r"[;,]", request) if normalized(value)} if request else set(before[field])
+            matches = set(after[field]) == expected
+        elif field == "date" and request:
+            matches = _kindle_date_matches(after[field], normalized(request))
+        else:
+            matches = after[field] == (normalized(request) if request else before[field])
+        _record_field(result, field, [("Calibre OPF", matches)], requested=request)
+    result["field_status"]["issn"] = "unsupported" if entry.get("issn") else "unknown"
+
+
+def _stat_signature(path: Path) -> tuple:
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _result(action):
+    return {
+        "ok": False, "action": action, "outcome": "failed", "problems": [],
+        "observed_before": {}, "observed_after": {}, "content_checks": {},
+        "field_status": dict.fromkeys(METADATA_FIELDS, "unknown"),
+        "source_sha256": None, "output_sha256": None,
+    }
+
+
+def verify_file(src: Path, dst: Path, entry: dict, ebook_meta: str | None = None) -> dict:
+    """Reopen and check one output. Include the digests of the file identities checked."""
+    action = action_for(entry)
+    result = _result(action)
+    if action == "hold":
+        result["outcome"] = "held"
+        result["problems"].append(entry.get("reason") or "source is held")
+        return result
+    src, dst = Path(src), Path(dst)
     try:
-        a, b = fitz.open(src), fitz.open(dst)
-        try:
-            if a.page_count != b.page_count:
-                problems.append(f"page count changed: {a.page_count} -> {b.page_count}")
-            title = b.metadata.get("title") or ""
-            if entry.get("title") and title != entry["title"]:
-                problems.append(f"title mismatch: {title!r} != {entry['title']!r}")
-            if entry.get("isbn"):
-                isbn = isbn13(entry["isbn"])
-                if isbn is None:
-                    problems.append(f"invalid ISBN in manifest: {entry['isbn']!r}")
-                elif isbn.encode() not in dst.read_bytes():
-                    problems.append(f"isbn {isbn} not found in output")
-        finally:
-            a.close()
-            b.close()
-    except Exception as exc:
-        problems.append(f"cannot open: {exc}")
-    return problems
+        for label, path in (("source", src), ("output", dst)):
+            if not path.is_file() or path.is_symlink():
+                raise ValueError(f"{label} missing or not an ordinary file")
+        if src.suffix.lower() != dst.suffix.lower():
+            raise ValueError("source and output ebook formats differ")
+        source_stat, output_stat = _stat_signature(src), _stat_signature(dst)
+        result["source_sha256"], result["output_sha256"] = sha256_file(src), sha256_file(dst)
+        if entry.get("source_sha256") and entry["source_sha256"] != result["source_sha256"]:
+            raise ValueError("source fingerprint changed")
+        if src.suffix.lower() in KINDLE_EXTENSIONS and not output_stat[2]:
+            raise ValueError("Kindle output is empty")
+        if action in COPY_OUTCOMES:
+            result["field_status"] = dict.fromkeys(METADATA_FIELDS, "skipped")
+            same = result["source_sha256"] == result["output_sha256"]
+            result["content_checks"]["byte_copy_sha256"] = same
+            if not same:
+                result["problems"].append("copy differs from the source")
+        elif action == "clean":
+            if src.suffix.lower() == ".pdf":
+                _verify_pdf(src, dst, entry, result)
+            elif src.suffix.lower() == ".epub":
+                _verify_epub(src, dst, entry, result)
+            elif src.suffix.lower() in KINDLE_EXTENSIONS:
+                _verify_kindle(src, dst, entry, ebook_meta, result)
+            else:
+                raise ValueError("unsupported ebook format")
+        else:
+            raise ValueError(f"unknown action: {action!r}")
+        if source_stat != _stat_signature(src) or output_stat != _stat_signature(dst):
+            raise ValueError("source or output changed during verification")
+    except Exception as exc:  # one unreadable book must not prevent reporting the others
+        result["problems"].append(str(exc))
+    if not result["problems"]:
+        result["ok"] = True
+        result["outcome"] = COPY_OUTCOMES.get(action, "verified")
+    return result
 
 
-def _verify_epub(dst: Path, entry: dict) -> list[str]:
-    problems = []
+def verify_manifest(manifest: list[dict], src_root: Path, out_root: Path,
+                    ebook_meta: str | None = None) -> list[dict]:
     try:
-        m = read_epub_meta(dst)
-        titles = m.get("title", [])
-        if entry.get("title"):
-            want = entry["title"].split(":")[0]
-            if not any(want in t for t in titles):
-                problems.append(f"title {entry['title']!r} not in OPF")
-        if entry.get("isbn"):
-            isbn = isbn13(entry["isbn"])
-            if isbn is None:
-                problems.append(f"invalid ISBN in manifest: {entry['isbn']!r}")
-            elif not any(isbn in i for i in m.get("identifier", [])):
-                problems.append("isbn not in OPF")
-    except Exception as exc:
-        problems.append(f"cannot open: {exc}")
-    return problems
-
-
-def verify_manifest(manifest: list[dict], src_root: Path, out_root: Path) -> list[dict]:
-    rows = []
-    for entry in manifest:
-        problems = []
+        rows = validate_batch(manifest, src_root, out_root, require_sources=True)
+        supported_kindle = resolve_ebook_meta(ebook_meta)
+    except (OSError, ValueError, RuntimeError) as exc:
+        results = []
+        for raw in manifest if isinstance(manifest, list) and manifest else [{}]:
+            row = raw if isinstance(raw, dict) else {}
+            result = _result(action_for(row))
+            result.update(src=row.get("src"), dst=row.get("dst"), problems=[str(exc)])
+            results.append(result)
+        return results
+    results = []
+    for row, original in zip(rows, manifest):
         try:
-            src = safe_join(src_root, entry["src"])
-            dst = safe_join(out_root, entry["dst"])
-        except ValueError as exc:
-            rows.append({"src": entry["src"], "dst": entry["dst"], "ok": False, "problems": [str(exc)]})
-            continue
-        if not dst.is_file():
-            problems.append("output missing")
-        elif dst.suffix.lower() == ".pdf":
-            problems += _verify_pdf(src, dst, entry)
-        elif dst.suffix.lower() == ".epub":
-            problems += _verify_epub(dst, entry)
-        # mobi/azw3: existence only - metadata read requires the external ebook-meta
-        rows.append({"src": entry["src"], "dst": entry["dst"], "ok": not problems, "problems": problems})
-    return rows
+            src = library_path(Path(src_root), row["src"])
+            dst = library_path(Path(out_root), row["dst"], portable=True) if row["dst"] else src
+            if ("action" not in original and row["action"] == "clean" and supported_kindle is None
+                    and src.suffix.lower() in KINDLE_EXTENSIONS):
+                row = dict(row, action="copy_only")
+            result = verify_file(src, dst, row, supported_kindle)
+        except (OSError, ValueError, RuntimeError) as exc:
+            result = _result(row["action"])
+            result["problems"].append(str(exc))
+        results.append(dict(result, src=row["src"], dst=row["dst"]))
+    return results
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("manifest", type=Path)
-    ap.add_argument("--source", type=Path, required=True)
-    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--source", type=Path)
+    ap.add_argument("--output", type=Path)
+    ap.add_argument("--run-dir", type=Path)
+    ap.add_argument("--ebook-meta")
     ap.add_argument("-o", "--report", type=Path, default=None)
     args = ap.parse_args(argv)
-    rows = verify_manifest(load_json(args.manifest), args.source, args.output)
-    if args.report:
-        save_json(rows, args.report)
-    bad = [r for r in rows if not r["ok"]]
-    print(f"{len(rows) - len(bad)}/{len(rows)} verified")
-    for r in bad:
-        print(f"FAIL {r['dst']}: {'; '.join(r['problems'])}")
+    try:
+        manifest = load_json(args.manifest)
+        from run_state import load_config, record_destination, run_directory
+        from verification_run import verify_run
+
+        directory = run_directory(args.run_dir, args.manifest)
+        if directory:
+            config = load_config(directory, source=args.source, output=args.output)
+            if args.ebook_meta and resolve_ebook_meta(args.ebook_meta) != config.get("ebook_meta"):
+                raise ValueError("Calibre path differs from the approved run")
+            if args.report:
+                record_destination(args.report, directory, config, canonical="verify_report.json")
+            rows = verify_run(directory, config, manifest)
+        else:
+            if not args.source or not args.output:
+                raise ValueError("--source and --output or --run-dir are required")
+            validate_batch(manifest, args.source, args.output, require_sources=True)
+            resolve_ebook_meta(args.ebook_meta)
+            if args.report:
+                require_record_path(args.report, args.source, args.output)
+            rows = verify_manifest(manifest, args.source, args.output, args.ebook_meta)
+        if args.report and (not directory or args.report.resolve() != directory / 'verify_report.json'):
+            save_json(rows, args.report)
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
+        return 2
+    bad = [row for row in rows if not row["ok"]]
+    announce(f"{sum(r['outcome'] == 'verified' and r['ok'] for r in rows)}/{len(rows)} cleaned outputs verified" if rows else "No ebooks to verify")
+    for row in bad:
+        announce(f"FAIL {row['dst']}: {'; '.join(row['problems'])}")
     return 1 if bad else 0
 
 

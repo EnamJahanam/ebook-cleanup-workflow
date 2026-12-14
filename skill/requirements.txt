@@ -1,5 +1,5 @@
-pymupdf
+pymupdf>=1.27.2.3,<2
 pikepdf
-ebooklib
 lxml
 pytest
+-c constraints.txt

@@ -1,0 +1,265 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+
+import pytest
+import pymupdf
+
+import apply, archive_done, audit_done, build_manifest, inventory, make_audit_html
+import preview, recover, render_pages, report, verify
+
+def call(module, *args, expect=0):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        code = module.main([str(v) for v in args])
+    value = buf.getvalue().strip()
+    if expect is not None and code != expect:
+        raise RuntimeError((module.__name__, code, value))
+    return code, value
+
+
+def read(file):
+    return json.loads(file.read_text(encoding="utf-8"))
+
+
+def pdf(path, title="Title", body="Original", tags=""):
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((30, 40), body)
+        doc.set_metadata({"title": title, "author": "Some Author", "keywords": tags})
+        doc.save(path)
+
+
+class Run:
+    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body="Original"):
+        self.base = root / name
+        src, output, done, self.run = [self.base / i for i in ("Input", "Output", "Done", "Run")]
+        src.mkdir(parents=True)
+        self.src, self.done = src / file, done / file
+        pdf(self.src, title, body, tags)
+        self.orig = self.src.read_bytes()
+        self.man = self.run / "manifest.json"
+        self.inv = self.run / "inventory.json"
+        self.rep = self.run / "verify_report.json"
+        self.audit = self.run / "audit.json"
+        call(inventory, src, "--run-dir", self.run, "--output-root", output, "--done", done, "--archive-mode", mode)
+        call(build_manifest, self.inv, "-o", self.man)
+        self.row = read(self.man)[0]
+        self.dst = output / self.row["dst"]
+
+    def approve(self):
+        call(preview, "--run-dir", self.run)
+        call(preview, "--run-dir", self.run, "--approve", read(self.run / "preview.json")["digest"])
+
+    def publish(self):
+        self.approve()
+        call(apply, self.man)
+        call(verify, self.man)
+
+    def archive(self):
+        self.publish()
+        call(archive_done, self.man, self.rep)
+        call(audit_done, self.man, self.rep)
+        assert self.done.read_bytes() == self.orig and not self.src.exists()
+
+    def recover(self, action, *args):
+        return call(recover, action, "--run-dir", self.run, *args, expect=None)
+
+
+@pytest.mark.parametrize("html", [False, True])
+def test_f01_standalone(tmp_path, html):
+    r = Run(tmp_path, "reports", "retain")
+    r.publish()
+    call(audit_done, r.man, r.rep)
+    history = r.base / "historical.json"
+    history.write_bytes(r.man.read_bytes())
+    module = make_audit_html if html else report
+    args = [history, r.inv, r.rep] + ([r.audit] if html else [])
+    target = r.dst if html else r.src
+    before = target.read_bytes()
+    code, _ = call(module, *args, "-o", target, expect=None)
+    assert target.read_bytes() == before
+    assert code != 0
+
+
+def test_f02_restore_after_recheck(tmp_path):
+    r = Run(tmp_path, "restore")
+    r.archive()
+    r.dst.rename(r.base / "aside.pdf")
+    call(verify, r.man, expect=1)
+    for flags in [(), ("--execute",), ("--execute",)]:
+        assert r.recover("restore", "--src", r.src.name, *flags)[0] == 0
+        assert r.src.exists() == bool(flags)
+    assert r.src.read_bytes() == r.done.read_bytes() == r.orig
+    assert not r.dst.exists()
+
+
+def test_f02_interrupted(tmp_path):
+    r = Run(tmp_path, "intent")
+    r.archive()
+    last = sorted((r.run / "events").glob("*.json"))[-1]
+    assert read(last)["operation"] == "archived"
+    last.rename(r.base / "withheld.json")
+    call(verify, r.man)
+    for _ in range(2):
+        assert r.recover("resume")[0] == 0
+    assert not r.src.exists() and r.done.read_bytes() == r.orig
+    assert r.recover("restore", "--src", r.src.name, "--execute")[0] == 0
+
+
+def test_f03_restored(tmp_path):
+    r = Run(tmp_path, "restored")
+    r.archive()
+    assert r.recover("restore", "--src", r.src.name, "--execute")[0] == 0
+    r.done.rename(r.base / "other.pdf")
+    for op in ("status", "resume", "resume"):
+        assert r.recover(op)[0] != 0
+        assert r.src.read_bytes() == r.orig and not r.done.exists()
+    assert call(archive_done, r.man, r.rep, expect=None)[0] != 0
+    assert r.src.read_bytes() == r.orig
+
+
+def test_f03_retained(tmp_path):
+    r = Run(tmp_path, "retained", "retain")
+    r.publish()
+    r.src.rename(r.base / "elsewhere.pdf")
+    assert r.recover("status")[0] != 0
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+def test_f04_contradiction(tmp_path, canonical):
+    r = Run(tmp_path, "audit")
+    r.publish()
+    rows = read(r.rep)
+    rows[0]["outcome"] = "copied"
+    path = r.rep if canonical else r.run / "other.json"
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    assert call(audit_done, r.man, path, expect=None)[0] != 0
+    assert not r.audit.exists()
+    assert call(archive_done, r.man, path, expect=None)[0] != 0
+    assert r.src.read_bytes() == r.orig
+
+
+def test_f05_stale(tmp_path):
+    r = Run(tmp_path, "stale")
+    r.archive()
+    r.dst.rename(r.base / "aside.pdf")
+    call(verify, r.man, expect=1)
+    for mod, suffix, extra in [(report, "md", []), (make_audit_html, "html", [r.audit])]:
+        dst = r.run / "reports" / ("check." + suffix)
+        call(mod, r.man, r.inv, r.rep, *extra, "-o", dst)
+        text = dst.read_text(encoding="utf-8")
+        assert "Re-audit required" in text and "Audit passed" not in text
+        assert "0/1 outputs verified" in text
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_f06_archive_parent(tmp_path, late):
+    src, out, done, run = [tmp_path / s for s in ("src", "out", "done", "run")]
+    (src / "z").mkdir(parents=True)
+    done.mkdir()
+    pdf(src / "a.pdf", "One")
+    pdf(src / "z/b.pdf", "Two")
+    before = {p: p.read_bytes() for p in src.rglob("*.pdf")}
+    man, rep = run / "manifest.json", run / "verify_report.json"
+    call(inventory, src, "--run-dir", run, "--output-root", out, "--done", done)
+    call(build_manifest, run / "inventory.json", "-o", man)
+    if late:
+        call(preview, "--run-dir", run)
+        call(preview, "--run-dir", run, "--approve", read(run / "preview.json")["digest"])
+        call(apply, man)
+        call(verify, man)
+    (done / "z").write_bytes(b"existing file")
+    if late:
+        codes = [call(archive_done, man, rep, *flags, expect=None)[0]
+                 for flags in [("--dry-run",), ()]]
+        assert all(codes)
+    else:
+        assert call(preview, "--run-dir", run, expect=None)[0] != 0
+    assert before == {p: p.read_bytes() for p in src.rglob("*.pdf")}
+    assert not (done / "a.pdf").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named streams")
+def test_f07_stream(tmp_path):
+    r = Run(tmp_path, "stream")
+    stream = Path(str(r.src) + ":review-note")
+    stream.write_bytes(b"annotation")
+    assert call(preview, "--run-dir", r.run, expect=None)[0] != 0
+    assert stream.read_bytes() == b"annotation"
+    assert r.src.read_bytes() == r.orig
+
+
+def test_f07_mtime(tmp_path):
+    r = Run(tmp_path, "mtime")
+    os.utime(r.src, (1000000000, 1000000000))
+    stamp = r.src.stat().st_mtime_ns
+    r.archive()
+    assert r.done.stat().st_mtime_ns == stamp
+    assert r.recover("restore", "--execute", "--src", r.src.name)[0] == 0
+    assert r.src.stat().st_mtime_ns == stamp
+
+
+def test_f08_recommendation(tmp_path):
+    text = "Books you may also like: ISBN 9780486248981"
+    r = Run(tmp_path, "isbn", body=text)
+    assert r.row["isbn"] == ""
+    assert any(e.get("value") == "9780486248981" and "also like" in e.get("context", "")
+               for e in r.row["evidence"])
+
+
+def test_f09_tags(tmp_path):
+    r = Run(tmp_path, "issue", file="T3 - October 2016 UK.pdf",
+            title="T3", tags="science; ISSN 0317-8471; personal")
+    r.publish()
+    with pymupdf.open(r.dst) as doc:
+        tags = [s.strip() for s in doc.metadata["keywords"].split(";")]
+    assert {"science", "personal", "T3"} <= set(tags)
+    assert tags.count("ISSN 0317-8471") == 1
+
+
+def test_f10_epub_creator(tmp_path):
+    import zipfile
+    from lxml import etree
+    from test_metadata_epub import OPF, make_epub
+
+    src, out, run = [tmp_path / s for s in ("src", "out", "run")]
+    src.mkdir()
+    make_epub(src, OPF.replace("Old Author", "Research &amp; Development Council"))
+    man = run / "manifest.json"
+    call(inventory, src, "--run-dir", run, "--output-root", out, "--archive-mode", "retain")
+    call(build_manifest, run / "inventory.json", "-o", man)
+    call(preview, "--run-dir", run)
+    call(preview, "--run-dir", run, "--approve", read(run / "preview.json")["digest"])
+    call(apply, man)
+    call(verify, man)
+    with zipfile.ZipFile(out / read(man)[0]["dst"]) as book:
+        opf = etree.fromstring(book.read("OPS/main.opf"))
+    assert opf.xpath("//*[local-name()='creator']/text()") == ["Research & Development Council"]
+
+
+def test_f11_preview_image(tmp_path):
+    r = Run(tmp_path, "picture", "retain")
+    pages = r.run / "pages"
+    call(render_pages, r.src, "--source-path", r.src.name, "--pages", "1", "-o", pages)
+    call(preview, "--run-dir", r.run)
+    digest = read(r.run / "preview.json")["digest"]
+    next(pages.rglob("*.png")).write_bytes(b"wrong picture")
+    assert call(preview, "--run-dir", r.run, "--approve", digest, expect=None)[0] != 0
+    assert not (r.run / "approved.json").exists()
+
+
+def test_f12_custom_agent(tmp_path):
+    from install_agents import install_agents
+    from test_install_agents import make_agents
+
+    bundled = make_agents(tmp_path)
+    target = tmp_path / "installed"
+    target.mkdir()
+    custom = target / "pdf-auditor.md"
+    custom.write_bytes(b"mine")
+    with pytest.raises(OSError, match="local changes"):
+        install_agents(bundled, target, "2.4.5")
+    assert custom.read_bytes() == b"mine"
+    assert not (target / "pdf-documenter.md").exists()

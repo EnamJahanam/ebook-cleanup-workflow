@@ -1,64 +1,30 @@
-# Ebook/PDF Cleanup Workflow - Design
+# Ebook cleanup design
 
-Date: 2026-12-11
-Status: approved by user
+The workflow separates identification, the user's approval, file operations, and
+independent reconciliation. It turns a proposed library cleanup into a recorded
+run with one decision and observed outcome per source path.
 
-## Goal
+- The runner gathers book or issue evidence, preserves ambiguity for review, and
+  proposes names and metadata. The user chooses the archive mode and approves the
+  displayed digest.
+- The scripts snapshot input identities, validate paths, stage and verify copies,
+  then publish without replacement. Archive mode moves only verified clean
+  originals after batch validation. Retain mode keeps every original.
+- Recovery reconciles events and files before resuming. Restoration preserves the
+  archive and cleaned copy. Both reports use the same observed result evidence.
+- The portable package has one canonical source and no run data. Copied installs
+  stage and test a release before activation, preserve legacy run history in an
+  external directory, protect local changes, and roll back the skill and agents
+  when discovery fails.
+- Python 3.10–3.14 uses PyMuPDF for reading and page checks, pikepdf for PDF
+  metadata, lxml for EPUB XML, and optional Calibre for Kindle metadata.
 
-A reusable, AI-executed workflow that cleans a folder of PDF/EPUB/MOBI/AZW3 files:
-accurate renaming from content, accurate metadata (including ISBN/ISSN), on copies,
-with mandatory verification before results are reported.
+See the [canonical playbook](../skill/SKILL.md),
+[run and manifest conventions](../skill/references/conventions.md), and
+[original implementation notes](docs/sdd/2026-12-11-ebook-cleanup-workflow-progress.md).
 
-## Runner model (decided)
+## Evidence lifetime
 
-The runner is an AI agent, not the human:
+Schema 2 distinguishes the approved plan, the latest verification attempt and the attempt that authorized an archive. Commit the attempt snapshot before its event and refresh the CLI view last. An orphan snapshot supplies no authority. Status reconciles the latest original location with the files. Resume serializes operations under one run lock. A later verification failure blocks new moves while restoration can still use the original archive proof. Audits apply to one attempt and event sequence.
 
-- **AI**: identifies files from content, resolves identifiers, decides names, fills
-  the manifest, runs the scripts, verifies and confirms the result.
-- **Human**: approves the manifest before anything is written; settles ambiguous
-  identifications (e.g. regional editions).
-- **Scripts**: deterministic mechanics only (scan, copy, rename, write metadata,
-  verify). A script never decides a name and never guesses an identifier.
-
-## Deliverable
-
-`PDF workflow/` with:
-
-- `WORKFLOW.md` - the playbook the AI executes (phases, gates, stop-and-ask rules).
-- `README.md` - naming conventions and metadata field rules.
-- `scripts/` - `common.py`, `inventory.py`, `scan_ids.py`, `build_manifest.py`,
-  `apply.py`, `verify.py`, `report.py`.
-- `tests/` - pytest tests for every script, using generated fixture files.
-- `docs/superpowers/plans/` - this design's implementation plan.
-
-## Pipeline
-
-1. **Inventory** (`inventory.py`): walk source dir (read-only), hash files, extract
-   page count / existing metadata / first-page text (PDF) and OPF data (EPUB).
-2. **Identify**: AI reads the inventory, extracts identifiers (`scan_ids.py`),
-   resolves ISBN/ISSN (document text first, then web), flags ambiguity.
-3. **Manifest** (`build_manifest.py` -> AI curates `manifest.json`): old path ->
-   new path + metadata fields. **Human approves before anything is written.**
-4. **Apply** (`apply.py`): copies to a new output folder and writes metadata only
-   on the copies. Originals are never modified. Idempotent, logged.
-5. **Verify** (`verify.py`): per output - file exists, opens, page count unchanged,
-   title matches manifest, ISBN present when set. Non-zero exit blocks reporting.
-6. **Report** (`report.py`): before/after renames and metadata diffs.
-7. **Confirm**: AI reviews verify output and the report, then reports to the human.
-
-## Rules baked in
-
-- Originals untouched; output in a new folder.
-- Ambiguous files go to `_REVIEW/` instead of being guessed.
-- ISBN written only when verified; ISSN only when printed in the issue.
-- Any verification failure stops the pipeline (no partial success reported as success).
-- Broken text layers / image-only pages are flagged (OCR is a separate, later workflow).
-
-## Scope
-
-v1: rename + metadata + verification. Out of scope: OCR, deduplication, PDF/A.
-
-## Stack
-
-Python 3.14 (PyMuPDF for PDF reads/writes, pikepdf for XMP, ebooklib/lxml for EPUB,
-Calibre `ebook-meta` for MOBI/AZW3), Windows/PowerShell compatible.
+The canonical conventions describe the scope of filesystem preservation, schema 1 compatibility, creator lists, identifier context and preview image hashes. The package inventory and the external smoke check live in tools/package_skill.py and tools/qualify_release.py.

@@ -1,4 +1,4 @@
-import fitz
+import pymupdf as fitz
 
 from apply import apply_manifest
 from build_manifest import build_entries

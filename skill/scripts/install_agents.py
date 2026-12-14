@@ -1,17 +1,31 @@
-"""Install the skill's subagents into OpenCode (V2 only - the agent files use the V2 markdown format)."""
+"""Install both managed subagents for OpenCode V2 as a single update."""
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+from dataclasses import dataclass
+from hashlib import sha256
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
-from pathlib import Path
+import sys
+import tempfile
+
+from common import announce
+
+
+AGENT_NAMES = ("pdf-auditor.md", "pdf-documenter.md")
+
+
+class AgentRollbackError(OSError):
+    """The previous agents could not all be restored."""
 
 
 def parse_major(version_output: str) -> int | None:
-    m = re.search(r"v?(\d+)\.\d+", version_output or "")
-    return int(m.group(1)) if m else None
+    match = re.search(r"\bv?(\d+)\.\d+", version_output or "")
+    return int(match.group(1)) if match else None
 
 
 def is_v2(version_output: str) -> bool:
@@ -20,52 +34,171 @@ def is_v2(version_output: str) -> bool:
 
 
 def resolve_opencode(name: str) -> str:
-    """On Windows prefer the executable shim (.cmd/.exe) over the PowerShell script."""
+    """Prefer the Windows executable shim over the PowerShell script."""
     if os.name == "nt":
-        for cand in (name + ".cmd", name + ".exe"):
-            p = shutil.which(cand)
-            if p:
-                return p
+        for suffix in (".cmd", ".exe"):
+            executable = shutil.which(name + suffix)
+            if executable:
+                return executable
     return shutil.which(name) or name
 
 
+@dataclass(frozen=True)
+class _Agent:
+    source: Path
+    target: Path
+    action: str
+    incoming: bytes
+    active: bytes | None
+
+    def describe(self) -> str:
+        return f"{self.action} {self.source.name} -> {self.target}"
+
+
+def _digest(path: Path) -> bytes | None:
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise OSError(f"CONFLICT {path.name} is not a regular file: {path}")
+    return sha256(path.read_bytes()).digest() if path.exists() else None
+
+
+def _plan_agent(source: Path, target: Path, previous_source: Path | None) -> _Agent:
+    incoming = _digest(source)
+    if incoming is None:
+        raise OSError(f"Missing managed agent file: {source}")
+    active = _digest(target)
+    if active is None:
+        action = "INSTALL"
+    elif active == incoming:
+        action = "UNCHANGED"
+    elif (previous_source and _digest(previous_source / source.name) == active
+          and not target.samefile(previous_source / source.name)):
+        action = "UPDATE"
+    else:
+        action = "CONFLICT"
+    return _Agent(source, target, action, incoming, active)
+
+
+def check_conflicts(log: list[str]) -> None:
+    conflicts = [line for line in log if line.startswith("CONFLICT ")]
+    if conflicts:
+        raise OSError("Managed agents have local changes: " + " | ".join(conflicts))
+
+
 def install_agents(agents_src: Path, target_dir: Path, version_output: str,
-                   dry_run: bool = False) -> list[str]:
+                   dry_run: bool = False, *, check: Callable[[], None] | None = None,
+                   protect_existing: bool = True, previous_source: Path | None = None) -> list[str]:
     if not is_v2(version_output):
+        if check and not dry_run:
+            check()
         return [f"SKIP: OpenCode V1 or unknown version ({version_output.strip()!r}) - "
                 "agent files use the V2 markdown format"]
-    agents_src = Path(agents_src)
-    files = sorted(agents_src.glob("*.md"))
-    if not files:
-        return [f"SKIP: no agent files in {agents_src}"]
-    log = []
-    for f in files:
-        dst = Path(target_dir) / f.name
-        if dry_run:
-            log.append(f"MOVE {f.name} -> {dst}")
-            continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(f, dst)
-        log.append(f"OK {f.name} -> {dst}")
-    return log
+    agents_src, target_dir = Path(agents_src), Path(target_dir)
+    if not protect_existing:
+        raise ValueError("Use a pristine previous source to replace existing agents")
+    if target_dir.is_symlink() or (target_dir.exists() and not target_dir.is_dir()):
+        raise OSError(f"CONFLICT invalid agent directory: {target_dir}")
+    if previous_source and (previous_source.is_symlink()
+                            or previous_source.resolve() == target_dir.resolve()):
+        raise OSError("Use a separate pristine previous agents directory")
+    plan = [_plan_agent(agents_src / name, target_dir / name, previous_source) for name in AGENT_NAMES]
+    log = [agent.describe() for agent in plan]
+    if dry_run:
+        return log
+    check_conflicts(log)
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    lock = target_dir / ".pdf-cleanup-agents.lock"
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise OSError(f"An agent update is already in progress: {lock}") from exc
+
+    try:
+        _replace_agents(plan, target_dir, check)
+    finally:
+        lock.rmdir()
+    return [f"OK {line}" for line in log]
+
+
+def _replace_agents(plan: list[_Agent], target_dir: Path, check: Callable[[], None] | None) -> None:
+    stage = Path(tempfile.mkdtemp(prefix=".pdf-cleanup-agents-", dir=target_dir.parent))
+    previous = stage / "previous"
+    replaced = []
+    keep_stage = False
+    try:
+        previous.mkdir()
+        for agent in plan:
+            if agent.action == "UNCHANGED":
+                continue
+            name = agent.source.name
+            if agent.active is not None:
+                shutil.copy2(agent.target, previous / name)
+                if _digest(previous / name) != agent.active:
+                    raise OSError(f"CONFLICT {name} changed during backup")
+            shutil.copy2(agent.source, stage / name)
+            if _digest(stage / name) != agent.incoming:
+                raise OSError(f"CONFLICT {name} changed during staging")
+
+        for agent in plan:
+            if _digest(agent.target) != agent.active:
+                raise OSError(f"CONFLICT {agent.target.name} changed during installation")
+            if agent.action != "UNCHANGED":
+                os.replace(stage / agent.source.name, agent.target)
+                replaced.append(agent)
+        for agent in plan:
+            if _digest(agent.target) != agent.incoming:
+                raise OSError(f"CONFLICT {agent.target.name} changed before discovery")
+        if check:
+            check()
+    except BaseException:
+        rollback_errors = []
+        for agent in reversed(replaced):
+            destination = agent.target
+            try:
+                if _digest(destination) != agent.incoming:
+                    raise OSError(f"CONFLICT {destination} changed before rollback")
+                backup = previous / destination.name
+                if backup.exists():
+                    os.replace(backup, destination)
+                else:
+                    destination.unlink()
+            except OSError as exc:
+                rollback_errors.append(str(exc))
+        if rollback_errors:
+            keep_stage = True
+            raise AgentRollbackError(f"Agent rollback was incomplete. Backups are in {previous}. "
+                          + " | ".join(rollback_errors))
+        raise
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--target", type=Path, required=True,
-                    help="agents directory, e.g. .opencode/agents or ~/.config/opencode/agents")
-    ap.add_argument("--opencode", default="opencode", help="opencode executable")
-    ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", type=Path, required=True,
+                        help="agents directory, e.g. .opencode/agents or ~/.config/opencode/agents")
+    parser.add_argument("--opencode", default="opencode", help="opencode executable")
+    parser.add_argument("--previous-source", type=Path, help="pristine prior release's agents directory")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
     try:
-        version_output = subprocess.run([resolve_opencode(args.opencode), "--version"],
-                                        capture_output=True, text=True, timeout=60).stdout
-    except Exception as exc:
-        version_output = f"unknown ({exc})"
+        result = subprocess.run([resolve_opencode(args.opencode), "--version"],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=60, check=True)
+        version_output = result.stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        version_output = f"unknown ({type(exc).__name__})"
     agents_src = Path(__file__).resolve().parent.parent / "agents"
-    log = install_agents(agents_src, args.target, version_output, args.dry_run)
-    print("\n".join(log))
-    return 0 if not any(line.startswith("FAIL") for line in log) else 1
+    try:
+        log = install_agents(agents_src, args.target, version_output, args.dry_run,
+                             previous_source=args.previous_source)
+        check_conflicts(log)
+    except OSError as exc:
+        announce(f"FAIL {exc}", stream=sys.stderr)
+        return 1
+    announce("\n".join(log))
+    return 0
 
 
 if __name__ == "__main__":

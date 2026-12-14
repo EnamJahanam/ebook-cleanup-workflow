@@ -1,60 +1,185 @@
-"""Move source files that verified OK into a done folder (never deletes)."""
+"""Archive originals only once their approved outputs have been verified."""
 from __future__ import annotations
 
 import argparse
-import shutil
+import sys
+from tempfile import mkdtemp
 from pathlib import Path
 
-from common import load_json, safe_join
+from common import announce, load_json, save_text
+from archive_metadata import capture_mtime, check_metadata
+from preflight import library_path, checked_target, check_collisions
+from reconcile import original_state
+from run_state import require_current
+from verification_history import archive_proof, current_attempt
+from publish import discard_staging, publish_new, staged_copy, sync_directory
+from run_state import Events, approved_plan, load_config, matches, record_destination, run_directory, run_lock, source_paths
+from verification_run import output_matches, report_index
 
 
-def archive_done(manifest: list[dict], verify_rows: list[dict], src_root: Path,
-                 done_root: Path, dry_run: bool = False) -> list[str]:
-    ok = {r.get("src"): bool(r.get("ok")) for r in verify_rows}
-    if not dry_run:
-        Path(done_root).mkdir(parents=True, exist_ok=True)  # create the done folder if missing
-    log = []
-    for entry in manifest:
-        src = entry.get("src", "")
-        if not ok.get(src):
-            log.append(f"SKIP {src}: not verified ok")
-            continue
-        try:
-            src_path = safe_join(src_root, src)
-            if not src_path.is_file():
-                log.append(f"SKIP {src}: source missing")
+def eligible(row, mode):
+    return (mode == "archive" and row["action"] == "clean"
+            and row["outcome"] == "verified" and row["ok"] is True and not row["problems"])
+
+
+def archive_done(manifest, verify_rows, src_root, done_root, dry_run=False, *, directory=None):
+    """Legacy callers may inspect a report. Mutation requires approved run evidence."""
+    if directory is None:
+        return ["FAIL: archive requires an approved run and fresh verification"] if not dry_run else [
+            f"HELD {row.get('src', '')}: legacy report is ineligible" for row in manifest
+        ]
+    config = load_config(directory, source=src_root, done=done_root)
+    return archive_run(directory, config, manifest, verify_rows, dry_run=dry_run)
+
+
+def archive_run(directory, config, manifest, rows, *, dry_run=False):
+    require_current(config)
+    payload, digest = approved_plan(directory, config, manifest)
+    index = report_index(rows, payload, digest)
+    source, output = Path(config["source"]), Path(config["output"])
+    mode = config["archive_mode"]
+    done = Path(config["done"]) if config["done"] else None
+    with run_lock(directory):
+        events = Events(directory, config["run_id"], digest)
+        attempt = current_attempt(directory, events, rows)
+        extra = source_paths(config) - set(index)
+        if extra:
+            raise ValueError(f"new inputs appeared after inventory: {sorted(extra)}")
+        operations = []
+        for name, row in index.items():
+            if not row["ok"] or row["problems"] or not output_matches(row, events, output):
+                raise ValueError(f"current verification failed: {name}")
+            src = library_path(source, name)
+            fingerprint = row["source_sha256"]
+            state = original_state(row, config, events)
+            if not eligible(row, mode):
+                if state != "retained":
+                    raise ValueError(f"retained source changed: {name}")
                 continue
-            dst_path = safe_join(done_root, src)
-            if dst_path.exists():
-                log.append(f"SKIP {src}: already exists in done folder")
+            dst = checked_target(done, name)
+            intent = events.get(name, "archive_intent")
+            if state in {"archived", "restored"}:
+                archive_proof(directory, events, row, intent)
+                completed = events.get(name, "archived")
+                if completed:
+                    archive_proof(directory, events, row, completed)
+                check_metadata(dst, intent["mtime_ns"])
+                if state == "restored":
+                    check_metadata(src, intent["mtime_ns"])
+                retired = Path(intent["retirement"])
+                if retired.exists() and (
+                        retired.parent.parent != src.parent or
+                        not retired.parent.name.startswith(".pdf-cleanup-retire-") or
+                        retired.parent.is_symlink() or retired.resolve() != retired or
+                        not matches(retired, fingerprint)):
+                    raise ValueError(f"interrupted move requires manual recovery: {name}")
+                if retired.exists():
+                    check_metadata(retired, intent["mtime_ns"])
+                operations.append((src, dst, row, state, intent["mtime_ns"]))
+            elif state == "pending":
+                operations.append((src, dst, row, state, capture_mtime(src)))
+            else:
+                raise ValueError(f"archive conflict for {name}. Inspect with recover.py status.")
+        check_collisions([op[1] for op in operations])
+        messages = []
+        for src, dst, row, state, stamp in operations:
+            name, fingerprint = row["src"], row["source_sha256"]
+            if state == "restored":
+                messages.append(f"RESTORED {name} (retained)")
                 continue
+            if not dry_run:
+                discard_staging(dst, events.get(name, "archive_stage"))
+            if state == "archived":
+                if not dry_run and not events.get(name, "archived"):
+                    intent = events.get(name, "archive_intent")
+                    retired = Path(intent["retirement"]) if intent.get("retirement") else None
+                    if not matches(dst, fingerprint) or not output_matches(row, events, output):
+                        raise ValueError(f"archive or output changed during recovery: {name}")
+                    if retired and retired.exists():
+                        if not matches(retired, fingerprint):
+                            raise ValueError(f"retired original changed: {retired}")
+                        check_metadata(dst, stamp)
+                        check_metadata(retired, stamp)
+                        retired.unlink()
+                        retired.parent.rmdir()
+                        sync_directory(src.parent)
+                    events.add(name, "archived", source_sha256=fingerprint, mtime_ns=stamp,
+                               attempt_id=intent["attempt_id"], verification_sha256=intent["verification_sha256"])
+                messages.append(f"ARCHIVED {name} (already complete)")
+                continue
+            if not matches(src, fingerprint) or not output_matches(row, events, output):
+                raise ValueError(f"source or output changed during archive: {name}")
             if dry_run:
-                log.append(f"MOVE {src} -> {dst_path}")
+                messages.append(f"MOVE {name} -> {dst}")
                 continue
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src_path), str(dst_path))
-            log.append(f"OK {src}")
-        except Exception as exc:  # one bad entry must not stop the batch
-            log.append(f"FAIL {src}: {exc}")
-    return log
+            def started(folder):
+                events.add(name, "archive_stage", stage=str(folder))
+
+            check_metadata(src, stamp)
+            proof = dict(source_sha256=fingerprint, mtime_ns=stamp, attempt_id=attempt["attempt_id"],
+                         verification_sha256=attempt["verification_sha256"])
+            with staged_copy(src, dst, opened=started, mtime_ns=stamp) as staged:
+                if not matches(staged, fingerprint):
+                    raise ValueError(f"archive copy mismatch: {name}")
+                retire_dir = Path(mkdtemp(prefix=".pdf-cleanup-retire-", dir=src.parent))
+                retired = retire_dir / "original"
+                events.add(name, "archive_intent", retirement=str(retired), **proof)
+                if checked_target(done, name) != dst:
+                    raise ValueError(f"archive path changed: {name}")
+                publish_new(staged, dst)
+                if not matches(dst, fingerprint) or not output_matches(row, events, output):
+                    raise ValueError(f"archive or output changed: {name}")
+                if library_path(source, name) != src or not matches(src, fingerprint):
+                    raise ValueError(f"source changed. Both copies retained: {name}")
+                # Move the directory entry to a private path before unlinking it.
+                # A file swapped between the check and rename is preserved there.
+                check_metadata(src, stamp)
+                check_metadata(dst, stamp)
+                src.rename(retired)
+                sync_directory(src.parent)
+                if not matches(retired, fingerprint) or not matches(dst, fingerprint):
+                    raise ValueError(f"source or archive changed. Original retained at {retired}")
+                check_metadata(dst, stamp)
+                check_metadata(retired, stamp)
+                retired.unlink()
+                retire_dir.rmdir()
+                sync_directory(src.parent)
+                events.add(name, "archived", **proof)
+                messages.append(f"ARCHIVED {name}")
+        return messages
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("manifest", type=Path)
-    ap.add_argument("verify_report", type=Path)
-    ap.add_argument("--source", type=Path, required=True)
-    ap.add_argument("--done", type=Path, required=True)
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--log", type=Path, default=None)
-    args = ap.parse_args(argv)
-    log = archive_done(load_json(args.manifest), load_json(args.verify_report),
-                       args.source, args.done, args.dry_run)
-    text = "\n".join(log)
-    print(text)
-    if args.log:
-        args.log.write_text(text, encoding="utf-8")
-    return 1 if any(l.startswith("FAIL") for l in log) else 0
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("verify_report", type=Path)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--done", type=Path)
+    parser.add_argument("--run-dir", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--log", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        directory = run_directory(args.run_dir, args.manifest)
+        manifest = load_json(args.manifest)
+        if not directory:
+            lines = archive_done(manifest, [], args.source, args.done, args.dry_run)
+        else:
+            config = load_config(directory, source=args.source, done=args.done)
+            if args.log:
+                record_destination(args.log, directory, config)
+            if args.verify_report.resolve() != directory / "verify_report.json":
+                raise ValueError("use the run's verify_report.json")
+            lines = archive_run(directory, config, manifest, load_json(args.verify_report),
+                                dry_run=args.dry_run)
+        message = "\n".join(lines) or "No originals eligible for archive"
+        if args.log and directory:
+            save_text(message, args.log)
+        announce(message)
+        return int(any(line.startswith("FAIL") for line in lines))
+    except (ValueError, OSError, RuntimeError, KeyError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

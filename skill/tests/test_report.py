@@ -11,3 +11,13 @@ def test_report_contains_sections_and_rows():
     assert "## Summary" in md and "## Renames" in md and "## Metadata changes" in md
     assert "a.pdf" in md and "Books/A.pdf" in md
     assert "old" in md and "verified" in md.lower()
+
+def test_copy_does_not_count_as_tagged():
+    from report import summarize
+
+    row = {"src": "book.azw3", "outcome": "copied", "ok": True,
+           "observed_before": {}, "observed_after": {},
+           "field_status": {"isbn": "skipped"}}
+    counts = summarize([row])
+    assert counts["copied"] == 1
+    assert counts["isbn_added"] == 0

@@ -1,31 +1,40 @@
-"""Inventory a folder of ebook files (read-only)."""
+"""Inventory ebook files without changing them."""
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-from common import iter_ebooks, md5_file, save_json
-from metadata import read_epub_meta, read_pdf_meta
+from common import announce, file_hashes, iter_ebooks, save_json
+from metadata import read_epub_meta, read_pdf_meta, resolve_ebook_meta
+from preflight import library_path, require_record_path, resolved_roots
+from run_state import initialize
 
 
-def inventory_dir(source: Path) -> list[dict]:
-    source = Path(source)
+def inventory_dir(source: Path, excluded=()) -> list[dict]:
+    source = Path(source).resolve()
     entries = []
-    for p in iter_ebooks(source):
-        rel = str(p.relative_to(source))
-        entry = {
-            "path": rel, "ext": p.suffix.lower(), "size": p.stat().st_size,
-            "md5": md5_file(p), "pages": None, "meta": {}, "first_text": "",
-            "epub_meta": {}, "error": "",
-        }
+    for path in iter_ebooks(source, excluded):
+        rel = path.relative_to(source).as_posix()
+        entry = {"path": rel, "ext": path.suffix.lower(), "size": None,
+                 "sha256": None, "md5": None, "pages": None, "meta": {},
+                 "first_text": "", "epub_meta": {}, "error": "",
+                 "read_error": "", "metadata_error": ""}
         try:
-            if p.suffix.lower() == ".pdf":
-                info = read_pdf_meta(p)
-                entry.update(pages=info["pages"], meta=info["meta"], first_text=info["first_text"])
-            elif p.suffix.lower() == ".epub":
-                entry["epub_meta"] = read_epub_meta(p)
-        except Exception as exc:  # one bad file must not stop the batch
-            entry["error"] = str(exc)
+            path = library_path(source, rel)
+            if not path.is_file():
+                raise OSError("not a regular file")
+            entry.update(size=path.stat().st_size, **file_hashes(path))
+        except (OSError, ValueError, RuntimeError) as exc:
+            entry["error"] = entry["read_error"] = str(exc)
+        else:
+            try:
+                if entry["ext"] == ".pdf":
+                    entry.update(read_pdf_meta(path))
+                elif entry["ext"] == ".epub":
+                    entry["epub_meta"] = read_epub_meta(path)
+            except Exception as exc:  # A readable but damaged file can be copied for review.
+                entry["error"] = entry["metadata_error"] = str(exc)
         entries.append(entry)
     return entries
 
@@ -33,11 +42,35 @@ def inventory_dir(source: Path) -> list[dict]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source_dir", type=Path)
-    ap.add_argument("-o", "--output", type=Path, required=True)
+    ap.add_argument("-o", "--output", type=Path)
+    ap.add_argument("--run-dir", type=Path)
+    ap.add_argument("--output-root", type=Path)
+    ap.add_argument("--done", type=Path)
+    ap.add_argument("--ebook-meta")
+    ap.add_argument("--archive-mode", choices=("archive", "retain"), default="archive")
     args = ap.parse_args(argv)
-    entries = inventory_dir(args.source_dir)
-    save_json(entries, args.output)
-    print(f"{len(entries)} files inventoried -> {args.output}")
+    try:
+        if args.run_dir:
+            if not args.output_root:
+                raise ValueError("--output-root is required with --run-dir")
+            source, output, done = resolved_roots(args.source_dir, args.output_root,
+                                                   args.done, args.run_dir)
+            destination = args.run_dir / "inventory.json"
+            if args.output and args.output.resolve() != destination.resolve():
+                raise ValueError("run inventory must be written to inventory.json")
+            entries = inventory_dir(source, (done,) if done else ())
+            initialize(args.run_dir, source, output, done, args.archive_mode,
+                       resolve_ebook_meta(args.ebook_meta))
+        else:
+            if not args.output:
+                raise ValueError("--output or --run-dir is required")
+            destination = require_record_path(args.output, args.source_dir)
+            entries = inventory_dir(args.source_dir)
+        save_json(entries, destination)
+    except (ValueError, OSError, RuntimeError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
+        return 2
+    announce(f"{len(entries)} files inventoried -> {destination}" if entries else "No ebooks found")
     return 0
 
 

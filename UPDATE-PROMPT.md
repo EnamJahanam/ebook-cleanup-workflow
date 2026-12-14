@@ -1,25 +1,27 @@
 # Update prompt
 
-Paste this into an AI agent on the device where the skill is already installed.
+Paste this into an AI or terminal assistant on the device with the existing
+`pdf-cleanup` installation.
 
 ---
 
-You are updating my `pdf-cleanup` skill on this machine from my private GitHub repo `EnamJahanam/pdf-cleanup-workflow`. Work step by step and stop if something fails.
+Update my `pdf-cleanup` skill from the private GitHub repository
+`EnamJahanam/pdf-cleanup-workflow`. Preserve my run history and local files.
 
-1. Check prerequisites: `gh auth status` must show me logged in, `python --version` must be 3.10+, `git --version` must work. Stop and ask me if `gh` is not authenticated.
-2. Find the existing clone: search common locations for a folder named `pdf-cleanup-workflow` that contains a `.git` directory. If none exists, clone it: `gh repo clone EnamJahanam/pdf-cleanup-workflow` into a temporary folder.
-3. Update the clone: `git pull` in it. If it has local changes, stop and show them to me instead of discarding anything. Report the new HEAD commit hash.
-4. Locate the installed skill:
-   - Linux/Unraid/macOS: `~/.config/opencode/skills/pdf-cleanup/` (or a project's `.opencode/skills/pdf-cleanup/`)
-   - Windows: `%USERPROFILE%\.config\opencode\skills\pdf-cleanup\`
-   - If an `opencode.jsonc` has a `skills` entry pointing into the clone, there is nothing to copy - continue.
-5. Back up the installed copy ONCE to `pdf-cleanup.bak` (a single fixed name, overwritten each time - never create dated backups). Then replace its contents with the clone's `skill/` folder. Discard any local patches in the installed copy - the repo version is canonical (the Linux `safe_join` fix is already merged).
-6. Refresh dependencies: `pip install -r <skill-dir>/requirements.txt` and tell me if any package changed.
-6b. If OpenCode V2 is in use, install the bundled subagents: `python <skill-dir>/scripts/install_agents.py --target <agents dir>` (project `.opencode/agents` or global `~/.config/opencode/agents`). The script checks the version itself and skips on V1.
-7. Verify: run `python -m pytest tests/ -q` inside the skill directory. Expect **81 passed**. If it fails, stop, restore `pdf-cleanup.bak` and report. If it passes, delete `pdf-cleanup.bak` so no stale backup remains (the git history is the long-term backup).
-8. Reload OpenCode (`/reload`, or restart it) and confirm `pdf-cleanup` is listed as available.
-9. Report back: old -> new commit, what was replaced (or that only `git pull` was needed), the test result, and anything skipped. Do not modify anything else on this machine.
+1. Check `git --version`, `gh auth status`, `python --version` (3.10–3.14), and `opencode --version`. Find the installed skill, agent directory, previous release revision, its Python environment, and existing external run history. Check whether OpenCode discovers a copied installation or a checkout referenced by `skills` in its configuration.
+   Use the same OpenCode executable for installation and verification. If it is named `opencode2`, pass `--opencode opencode2` to the installer and discovery commands.
+2. Before pulling, run `git status --porcelain=v1` and `git rev-parse HEAD` in the checkout. If there are local changes, report their paths and prepare the candidate from a fresh clone or a separate checkout of the intended revision. For a clean checkout in use by OpenCode, use `git fetch` and qualify the new revision in a separate checkout first. For a clean development checkout outside the running installation, use `git pull --ff-only`. Record the target revision.
+3. Run `python -B tools/package_skill.py --output <fresh-staging-dir>` from the candidate checkout. Use a new virtual environment outside the active installation. Install `<fresh-staging-dir>/pdf-cleanup/requirements.txt` there with `python -m pip install -r`. Record both the candidate and prior Python paths.
+4. For a copied install, prepare a pristine checkout of the previous revision. Pass its `skill/` as `--previous`. Use the candidate environment's Python to run:
 
----
+   ```text
+   tools/update_skill.py --candidate <fresh-staging-dir>/pdf-cleanup --skill <installed-skill> --agents <agents-dir> --history <external-history-dir> --previous <previous-checkout>/skill --previous-revision <old-commit> --revision <new-commit> --project <open-code-working-dir>
+   ```
 
-Notes: the repo is private, so the device must be logged in to GitHub as me. If the skill is installed via a `skills` config entry pointing at the clone, steps 4-5 disappear and an update is just `git pull` + steps 6-7.
+   The tool checks the required files, dependencies, CLI imports, and an independent one-book retain-mode run before it collects and runs the packaged tests. Stop on any failure before activation. It copies and checks legacy `work/` and `reports/` in a unique external history directory, keeps unmanaged local files, and reports conflicts with modified managed files. Keep the paths and migration record. Resolve a conflict with me before replacing any modified managed path.
+5. For a linked checkout, pin the prior revision and keep its checkout and Python environment available. Use the new environment to run `python -B tools/qualify_release.py <candidate-checkout>/skill`. This runs the same checks as the copied installer in a temporary directory. Stop on failure. Copy legacy `work/` and `reports/` to a unique external update-history directory and compare all relative paths and SHA-256 hashes. Save the current configuration bytes and the original agent files and hashes, including a record of any absent files. Prepare a separate pristine checkout of the previous revision. Run the candidate's `scripts/install_agents.py --target <agents-dir> --previous-source <previous-checkout>/skill/agents --dry-run`. Stop on `CONFLICT` and review a backup or merge with me before proceeding. Never supply the active agents as the pristine source. Stage the new configuration with only the linked `skills` path changed, and stage both managed agents. On V2 create a new dedicated directory with a link named `pdf-cleanup` pointing to `<candidate-checkout>/skill`. Use a directory junction on Windows or a symbolic link on Linux. Point the `skills` entry at the parent of the link. OpenCode 2.5.1 derives the skill ID from the folder name. Retain unknown files and stop on a modification conflict. Activate the configuration and agent files together. Repeat the same agent command without `--dry-run` for activation. If activation or discovery fails, restore the saved configuration, previous agent set and previous Python path.
+6. Restart OpenCode in the target project. From the candidate checkout run `python -B tools/check_discovery.py --project <open-code-working-dir> --skill <expected-skill-dir>`. Use the installed directory for a copy or `<candidate-checkout>/skill` for a link. Require the exact resolved `SKILL.md` path and, on V2, both bundled subagents. Keep the backup and prior environment until verification finishes. If the new installation fails the recheck, restore the whole prior set and verify its discovery.
+7. Report the old and new revisions, installed paths and environment, test and discovery results, any skipped agents, preserved history paths, and rollback result if applicable.
+
+Keep each existing run together in its external data folder. Historical archive
+reports are evidence for their own runs.

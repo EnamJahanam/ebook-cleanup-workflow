@@ -1,4 +1,11 @@
+import pytest
+
 from build_manifest import build_entries, normalize_magazine
+from proposal import prepare_row
+
+
+def inventoried(path, **details):
+    return dict({"path": path, "ext": "." + path.rsplit(".", 1)[1], "sha256": "b" * 64}, **details)
 
 
 def test_normalize_country_and_spacing():
@@ -17,12 +24,166 @@ def test_normalize_date_order():
     assert normalize_magazine("Computeractive - August 31, 2016  UK") == "Computeractive - 31 August 2016 (UK)"
 
 
-def test_build_entries_routes_by_ext(tmp_path):
+def test_edition_label_survives_date_conversion():
+    name = normalize_magazine("Weekly - August 31, 2016 Special Edition UK")
+    assert name == "Weekly - 31 August 2016 Special Edition (UK)"
+
+
+def test_build_entries_classifies_using_document_evidence():
     inv = [
-        {"path": "x/T3 - September 2016  UK.pdf", "ext": ".pdf", "error": ""},
-        {"path": "y/book.epub", "ext": ".epub", "error": ""},
+        inventoried("x/T3 - September 2016  UK.pdf"),
+        inventoried("y/book.epub"),
+        inventoried("z/book.pdf", meta={"title": "A Manual", "author": "Renée Martin"}),
+        inventoried("z/scan.pdf", meta={"author": "Existing Author"}),
     ]
     entries = build_entries(inv)
     assert entries[0]["dst"] == "Magazines/T3 - September 2016 (UK).pdf"
     assert entries[0]["type"] == "magazine"
     assert entries[1]["dst"] == "Books/book.epub"
+    assert entries[2]["type"] == "book" and entries[2]["action"] == "clean"
+    assert entries[2]["dst"] == "Books/Renée Martin - A Manual.pdf"
+    assert entries[2]["source_sha256"] == inv[2]["sha256"]
+    assert entries[3]["type"] == "unknown" and entries[3]["action"] == "review"
+    assert entries[3]["author"] == "Existing Author"
+    assert entries[3]["dst"] == "_REVIEW/z/scan.pdf"
+
+
+def test_unreadable_files_are_held_and_parse_failures_preserve_relative_folders():
+    inventory = [inventoried("a/scan.pdf", metadata_error="PDF header damaged"),
+                 inventoried("b/scan.pdf", metadata_error="PDF header damaged"),
+                 inventoried("c/scan.epub", sha256=None, read_error="Permission denied")]
+    a, b, c = build_entries(inventory)
+    assert a["action"] == b["action"] == "review"
+    assert (a["dst"], b["dst"]) == ("_REVIEW/a/scan.pdf", "_REVIEW/b/scan.pdf")
+    assert c["action"] == "hold" and c["dst"] == "" and c["reason"] == "Permission denied"
+
+
+def test_portable_collisions_are_routed_to_distinct_review_paths():
+    inventory = [inventoried("a/a.pdf", meta={"title": "Guide: Section", "author": "Pat"}),
+                 inventoried("b/b.pdf", meta={"title": "Guide? Section", "author": "Pat"}),
+                 inventoried("a/Scan.pdf"), inventoried("a/scan.pdf")]
+    entries = build_entries(inventory)
+    assert {row["action"] for row in entries} == {"review"}
+    assert len({row["dst"].casefold() for row in entries}) == 4
+    assert all("collides" in row["reason"] for row in entries[:2])
+
+
+def test_printed_identifier_and_contradictory_lookup_are_both_shown():
+    inventory = [inventoried("castles.pdf", first_text="ISBN 9780486248981", first_text_page=2,
+                             meta={"title": "Castles", "author": "Sidney Toy"})]
+    provider = {"9780486248981": {"title": "Castles", "authors": ["Someone Else"],
+                                 "identifiers": ["0486248984"], "source": "openlibrary"}}
+    row = build_entries(inventory, lookups=provider)[0]
+    assert row["action"] == "review"
+    assert any(entry.get("page") == 2 and entry.get("value") == "9780486248981"
+               for entry in row["evidence"])
+    assert any(entry.get("status") == "contradiction" for entry in row["evidence"])
+    assert build_entries(inventory)[0]["isbn"] == ""
+    provider["9780486248981"]["authors"] = ["Sidney Toy"]
+    assert build_entries(inventory, lookups=provider)[0]["isbn"] == "9780486248981"
+    blank = dict(inventory[0], first_text="")
+    assert build_entries([blank], lookups=provider)[0]["isbn"] == ""
+
+
+def test_author_display_names_match_across_formats():
+    pdf = inventoried("a.pdf", meta={"title": "Guide", "author": "Lee & Rivera"})
+    epub = inventoried("b.epub", epub_meta={"title": ["Guide"], "creator": ["Lee", "Rivera"]})
+    rows = build_entries([pdf, epub])
+    assert [row["dst"] for row in rows] == ["Books/Lee & Rivera - Guide.pdf", "Books/Lee & Rivera - Guide.epub"]
+    assert rows[1]["author"] == "Lee; Rivera"
+
+
+def test_primary_epub_title_and_selected_author_roles_drive_proposals():
+    epub = inventoried("b.epub", epub_meta={"title": ["Short", "Primary"], "primary_title": "Primary: The Story",
+                                            "creator": ["Translator", "Author"], "authors": ["Author"]})
+    row, = build_entries([epub])
+    assert row["title"] == "Primary: The Story" and row["author"] == "Author"
+    assert row["dst"] == "Books/Author - Primary_ The Story.epub"
+
+
+def test_printed_magazine_issue_details_have_page_provenance():
+    known = inventoried("scan.pdf", meta={"title": "T3"}, first_text_page=2,
+                        first_text="T3 - October 2016  UK\nISSN 0737-8939")
+    unknown = inventoried("other.pdf", meta={"title": "T3"}, first_text_page=1,
+                          first_text="ISSN 0737-8939")
+    a, b = build_entries([known, unknown])
+    assert a["dst"] == "Magazines/T3 - October 2016 (UK).pdf"
+    assert {"source": "page_text", "kind": "issue_pattern", "value": "T3 - October 2016  UK", "page": 2} in a["evidence"]
+    assert b["type"] == "magazine" and b["action"] == "review"
+
+
+def test_conflicting_regional_editions_stay_in_review():
+    item = inventoried("T3 - October 2016 UK.pdf", first_text_page=1,
+                       first_text="T3 - October 2016 MY")
+    row, = build_entries([item])
+    assert row["action"] == "review" and row["reason"] == "Conflicting region evidence"
+    assert [record["value"] for record in row["evidence"] if record.get("kind") == "issue_pattern"] == [
+        "T3 - October 2016 UK", "T3 - October 2016 MY",
+    ]
+
+
+@pytest.mark.parametrize("context,kind", [
+    ("You may also like", "recommendation"), ("Bibliography", "bibliography"),
+    ("Order now", "advertisement"), ("", "unknown"),
+])
+def test_incidental_id_cannot_supply_book_identity(context, kind):
+    item = inventoried("scan.pdf", first_text=f"{context}\nISBN 0486248984", first_text_page=2)
+    row, = build_entries([item])
+    assert row["action"] == "review" and not row["isbn"]
+    finding = next(e for e in row["evidence"] if e.get("kind") == "isbn")
+    assert finding["context_kind"] == kind and finding["source_sha256"] == item["sha256"]
+    row["isbn"] = "0486248984"
+    with pytest.raises(ValueError, match="isbn_reason"):
+        prepare_row(row, item)
+    row["isbn_reason"] = "Checked the scanned copyright page offline"
+    prepare_row(row, item)
+
+
+def test_positive_imprint_and_conflicting_edition():
+    item = inventoried("scan.pdf", first_text="Published by Dover\nISBN 0486248984", first_text_page=1,
+                       meta={"title": "Castles", "author": "Sidney Toy", "edition": "2nd Edition"})
+    row, = build_entries([item])
+    assert row["isbn"] == "9780486248981"
+    prepare_row(row, item)
+    record = {"identifiers": ["0486248984"], "title": "Castles", "authors": ["Sidney Toy"], "edition": "3rd"}
+    row, = build_entries([item], lookups={"0486248984": record})
+    assert row["action"] == "review" and not row["isbn"]
+    assert any(e.get("checks", {}).get("edition") == "contradiction" for e in row["evidence"])
+
+
+def test_structured_authors_and_legacy_boundary_handling():
+    company = "A & B; Inc"
+    item = inventoried("scan.epub", epub_meta={"authors": [company, "Lee"]})
+    row, = build_entries([item])
+    assert row["authors"] == [company, "Lee"] and row["author"] == "A & B; Inc; Lee"
+    legacy = {"src": "scan.epub", "author": row["author"]}
+    prepare_row(legacy, item)
+    assert legacy["authors"] == row["authors"] and "author_warning" not in legacy
+    changed = {"src": "scan.epub", "author": "Smith & Jones"}
+    prepare_row(changed, item)
+    assert changed["authors"] == ["Smith", "Jones"] and "author_warning" in changed
+    for authors in ("Lee", [""], ["Lee"], [1]):
+        with pytest.raises(ValueError, match="authors"):
+            prepare_row(dict(row, authors=authors), item)
+
+
+def test_managed_keywords_default_to_merge_and_refuse_unknown_mode():
+    row = {"src": "book.pdf", "keywords": "science"}
+    prepare_row(row, {})
+    assert row["keyword_mode"] == "merge"
+    with pytest.raises(ValueError, match="keyword_mode"):
+        prepare_row(dict(row, keyword_mode="overwrite"), {})
+
+
+def test_provider_must_agree_with_edition_printed_near_the_isbn():
+    item = inventoried("scan.pdf", first_text="Second Edition\nISBN 0486248984", first_text_page=1,
+                       meta={"title": "Castles", "author": "Sidney Toy"})
+    record = {"identifiers": ["0486248984"], "title": "Castles", "authors": ["Sidney Toy"]}
+    row, = build_entries([item], lookups={"0486248984": record})
+    assert row["isbn"] == ""
+    record["edition"] = "3rd"
+    row, = build_entries([item], lookups={"0486248984": record})
+    assert row["action"] == "review" and row["isbn"] == ""
+    record["edition"] = "2nd"
+    row, = build_entries([item], lookups={"0486248984": record})
+    assert row["isbn"] == "9780486248981"

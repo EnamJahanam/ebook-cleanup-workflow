@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from common import isbn13, md5_file, safe_join
+from common import isbn13, issn8, md5_file, safe_join
 
 
 def test_isbn13_valid_13():
@@ -20,6 +20,22 @@ def test_isbn13_rejects_bad_check_digit():
 def test_isbn13_rejects_garbage():
     assert isbn13("hello") is None
     assert isbn13(None) is None
+
+
+@pytest.mark.parametrize("value", ["4006381333931", "X306406152", "ISBN-13 978048624898X",
+                                  "prefix 9780486248981 suffix", "978/0486248981", "９７８０４８６２４８９８１"])
+def test_isbn13_requires_a_complete_isbn(value):
+    assert isbn13(value) is None
+
+
+def test_isbn13_accepts_recognized_labels_and_final_x():
+    assert isbn13("ISBN-10: 0‑8044‑2957‑x") == "9780804429573"
+    assert isbn13("urn:isbn:978 0 486 24898 1") == "9780486248981"
+
+
+def test_issn_check_digit_is_separate():
+    assert issn8("ISSN: 2434-561X") == "2434-561X"
+    assert issn8("ISSN: 2434-5610") is None
 
 
 def test_safe_join_ok(tmp_path):
