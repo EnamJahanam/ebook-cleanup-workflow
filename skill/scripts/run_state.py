@@ -72,7 +72,8 @@ def load_config(directory, **overrides):
     return config
 
 
-def prepare(directory, config, manifest, *, require_sources=True, check_writable=True):
+def prepare(directory, config, manifest, *, require_sources=True, check_writable=True, historical=False):
+    # historical only rebuilds a payload an approval digest already binds; new decisions use the strict rules.
     rows = validate_batch(manifest, config["source"], config["output"],
                           require_sources=require_sources, done_root=config["done"],
                           check_writable=check_writable)
@@ -91,7 +92,7 @@ def prepare(directory, config, manifest, *, require_sources=True, check_writable
         row["source_sha256"] = observed
         if config["schema_version"] >= 2:
             from proposal import prepare_row
-            prepare_row(row, items[row["src"]])
+            prepare_row(row, items[row["src"]], historical=historical)
         if row["action"] == "clean" and Path(row["src"]).suffix.lower() in {".mobi", ".azw3"}:
             if config.get("ebook_meta") is None:
                 row.update(action="copy_only", reason="Calibre unavailable at inventory")
@@ -100,7 +101,8 @@ def prepare(directory, config, manifest, *, require_sources=True, check_writable
 
 def approved_plan(directory, config, manifest):
     approval = load_json(directory / "approved.json")
-    payload = prepare(directory, config, manifest, require_sources=False, check_writable=False)
+    payload = prepare(directory, config, manifest, require_sources=False, check_writable=False,
+                      historical=True)
     if config["schema_version"] >= 2:
         payload["visual_evidence"] = approval["payload"]["visual_evidence"]
         from render_pages import validate_descriptors

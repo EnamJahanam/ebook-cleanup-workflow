@@ -138,6 +138,14 @@ def apply_run(directory, config, manifest, ebook_meta=None, dry_run=False):
     tool = recorded_tool(config, ebook_meta)
     with run_lock(directory):
         events = Events(directory, config["run_id"], digest)
+        if config["schema_version"] >= 2:
+            # An approval made under the earlier ISBN rule may not publish an unsupported ISBN.
+            from proposal import isbn_decision_problem
+            for row in payload["entries"]:
+                if not events.get(row["src"], "published") and isbn_decision_problem(row):
+                    raise ValueError(f"{row['src']}: ISBN {row['isbn']} has no supporting evidence or "
+                                     "isbn_reason. Nothing was published. Start a new run whose manifest "
+                                     "records isbn_reason or leaves isbn blank, then preview and approve it.")
         if not any(events.get(row["src"], "published") for row in payload["entries"]):
             from preview import visual_evidence
             if visual_evidence(directory, payload["entries"]) != payload["visual_evidence"]:
