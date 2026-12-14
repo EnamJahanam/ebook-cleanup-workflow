@@ -44,9 +44,13 @@ def verify_run(directory, config, manifest):
                 checked.update(verify_file(src, dst, row, tool))
                 if not matches(src, expected_source) or not matches(dst, expected_output):
                     checked.update(ok=False, outcome="failed", problems=["file changed during verification"])
-            rows.append(dict(checked, run_id=config["run_id"], plan_sha256=digest, src=name,
-                             dst=row["dst"], action=row["action"], source_sha256=expected_source,
-                             output_sha256=expected_output, reason=row.get("reason", "")))
+            result = dict(checked, run_id=config["run_id"], plan_sha256=digest, src=name,
+                          dst=row["dst"], action=row["action"], source_sha256=expected_source,
+                          output_sha256=expected_output, reason=row.get("reason", ""))
+            if checked["ok"] and published:
+                # Bind this check to the exact publication it read back.
+                result["publication_sequence"] = events.publication(name)[0]
+            rows.append(result)
         report_index(rows, payload, digest)
         commit_attempt(directory, events, rows)
     return rows

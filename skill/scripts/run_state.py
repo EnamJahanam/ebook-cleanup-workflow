@@ -198,6 +198,9 @@ class Events:
         self.sequence = 0
         self.attempts = {}
         self.snapshots = {}
+        # Ordered indexes kept apart from the hashed event dictionaries.
+        self.publications = {}  # src -> [(sequence, published event), ...]
+        self.attempt_sequence = {}  # attempt_id -> sequence of verification_completed
         if self.directory.is_symlink() or self.directory.resolve() != self.directory.absolute():
             raise ValueError("linked event directory")
         for path in sorted(self.directory.glob("*.json")):
@@ -216,6 +219,9 @@ class Events:
             if src or not re.fullmatch("[0-9a-f]{32}", attempt) or attempt in self.attempts:
                 raise ValueError("invalid or reused verification attempt")
             self.attempts[attempt] = event
+            self.attempt_sequence[attempt] = self.sequence
+        if op == "published":
+            self.publications.setdefault(src, []).append((self.sequence, event))
         if op in {"archive_intent", "archived"} and "attempt_id" in event:
             proof = self.attempts.get(event["attempt_id"])
             if not proof or proof["verification_sha256"] != event.get("verification_sha256"):
@@ -231,6 +237,12 @@ class Events:
 
     def get(self, source, operation):
         return self.records.get((source, operation))
+
+    def publication(self, source, *, at=None, before=None):
+        """Return (sequence, event) for the publication at a sequence, or the last one before it."""
+        found = [(seq, event) for seq, event in self.publications.get(source, ())
+                 if (at is None or seq == at) and (before is None or seq < before)]
+        return found[-1] if found else (None, None)
 
     def add(self, source, operation, **data):
         event = dict(data, run_id=self.run_id, plan_sha256=self.digest, src=source,

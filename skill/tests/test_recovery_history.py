@@ -9,6 +9,7 @@ import pytest
 from common import load_json, save_json
 from run_state import Events, plan_digest, run_lock
 from test_review_regressions import Run, call
+import apply
 import archive_done
 import audit_done
 import recover
@@ -194,6 +195,149 @@ def test_r02_reused_stage_is_private_to_its_new_owner(tmp_path):
     assert r.recover("restore", "--execute")[0] == 0
     assert note.read_bytes() == b"local edit"
     assert r.done.read_bytes() == r.src.read_bytes() == r.orig
+
+
+def test_r01_restore_after_republication(tmp_path, monkeypatch):
+    import apply
+    import pikepdf
+    r = Run(tmp_path, "republish")
+    r.archive()
+    original_output = load_json(r.rep)[0]["output_sha256"]
+    r.dst.unlink()
+    assert r.recover("restore", "--execute")[0] == 0
+    writer = apply.write_pdf_meta
+
+    def reserialize(path, entry):
+        writer(path, entry)
+        with pikepdf.open(path, allow_overwriting_input=True) as doc:
+            doc.save(path, linearize=True)
+
+    monkeypatch.setattr(apply, "write_pdf_meta", reserialize)
+    call(apply, r.man)
+    call(verify, r.man)
+    assert load_json(r.rep)[0]["output_sha256"] != original_output
+    call(audit_done, r.man, r.rep)
+    assert r.recover("restore", "--execute")[0] == 0
+    assert r.src.read_bytes() == r.done.read_bytes() == r.orig
+
+
+def republish(r, monkeypatch):
+    """Restore an archived original, then publish a different output for it."""
+    import apply
+    import pikepdf
+    r.dst.unlink()
+    assert r.recover("restore", "--execute")[0] == 0
+    writer = apply.write_pdf_meta
+
+    def reserialize(path, entry):
+        writer(path, entry)
+        with pikepdf.open(path, allow_overwriting_input=True) as doc:
+            doc.save(path, linearize=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(apply, "write_pdf_meta", reserialize)
+        call(apply, r.man)
+    call(verify, r.man)
+
+
+def history(r):
+    return {p: p.read_bytes() for folder in ("events", "verifications") for p in (r.run / folder).glob("*.json")
+            } | {r.run / "approved.json": (r.run / "approved.json").read_bytes()}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("later", [None, "failed-recheck", "damaged-snapshot"])
+def test_r01_archive_proof_survives_later_history(tmp_path, monkeypatch, legacy, later):
+    import verification_run
+    r = Run(tmp_path, f"{legacy}-{later}")
+    if legacy:
+        # Rows written before publication sequences existed.
+        commit = verification_run.commit_attempt
+
+        def without_sequence(directory, events, rows):
+            commit(directory, events, [{k: v for k, v in row.items() if k != "publication_sequence"}
+                                       for row in rows])
+
+        with monkeypatch.context() as patch:
+            patch.setattr(verification_run, "commit_attempt", without_sequence)
+            r.archive()
+    else:
+        r.archive()
+    archived = next(load_json(p) for p in (r.run / "events").glob("*.json")
+                    if load_json(p)["operation"] == "archived")
+    snapshot = r.run / "verifications" / f"{archived['attempt_id']}.json"
+    assert ("publication_sequence" in load_json(snapshot)["rows"][0]) != legacy
+    republish(r, monkeypatch)
+    if later == "failed-recheck":
+        r.dst.write_bytes(b"changed")
+        call(verify, r.man, expect=1)
+    elif later == "damaged-snapshot":
+        data = load_json(snapshot)
+        data["rows"][0]["output_sha256"] = "0" * 64
+        save_json(data, snapshot)
+    before = history(r)
+    r.src.unlink()  # The restored copy is gone. Only the archive can bring it back.
+    code, output = r.recover("restore", "--src", r.src.name, "--execute")
+    if later == "damaged-snapshot":
+        assert code != 0 and not r.src.exists()
+    else:
+        assert code == 0, output
+        assert r.src.read_bytes() == r.done.read_bytes() == r.orig
+    assert {p: b for p, b in history(r).items() if p in before} == before
+
+
+def test_r01_unresolved_move_blocks_new_publication(tmp_path):
+    r = Run(tmp_path, "unresolved")
+    r.archive()
+    crash_restore(r, "restored")  # The original is back but the restore is not recorded as complete.
+    r.dst.unlink()
+    events = sorted((r.run / "events").glob("*.json"))
+    code, output = call(apply, r.man, expect=None)
+    assert code != 0 and "unresolved" in output
+    added = [load_json(p)["operation"] for p in sorted((r.run / "events").glob("*.json"))[len(events):]]
+    assert "publish_intent" not in added and "published" not in added
+    assert not r.dst.exists() and r.src.read_bytes() == r.done.read_bytes() == r.orig
+
+
+class StubEvents:
+    """The parts of Events that archive_proof reads, for publication ordering cases."""
+
+    def __init__(self, row, publications):
+        self.run_id, self.digest = "r" * 32, "d" * 64
+        self.attempts = {"a" * 32: {"verification_sha256": "v"}}
+        self.snapshots = {"a" * 32: {row["src"]: row}}
+        self.attempt_sequence = {"a" * 32: 10}
+        self.publications = {row["src"]: publications}
+
+    def publication(self, source, **where):
+        return Events.publication(self, source, **where)
+
+
+@pytest.mark.parametrize("reference, publications, valid", [
+    (3, [(3, "good"), (7, "bad")], True),
+    (None, [(3, "good")], True),
+    (None, [(3, "good"), (7, "bad")], False),  # Never search past the last earlier publication.
+    (None, [(3, "good"), (12, "bad")], True),  # Later publications are irrelevant.
+    (12, [(3, "good"), (12, "good")], False),  # Forward reference.
+    (5, [(3, "good"), (7, "good")], False),  # Missing reference.
+    ("3", [(3, "good")], False),
+    (None, [(12, "good")], False),
+])
+def test_r01_resolve_exact_earlier_publication(reference, publications, valid):
+    planned = {"src": "a.pdf", "dst": "Books/a.pdf", "source_sha256": "s" * 64}
+    outputs = {"good": "o" * 64, "bad": "b" * 64}
+    row = dict(planned, action="clean", outcome="verified", ok=True, problems=[], output_sha256="o" * 64,
+               run_id="r" * 32, plan_sha256="d" * 64)
+    if reference is not None:
+        row["publication_sequence"] = reference
+    events = StubEvents(row, [(seq, {"dst": planned["dst"], "source_sha256": planned["source_sha256"],
+                                     "output_sha256": outputs[kind]}) for seq, kind in publications])
+    event = {"attempt_id": "a" * 32, "verification_sha256": "v", "source_sha256": planned["source_sha256"]}
+    if valid:
+        verification_history.archive_proof(None, events, planned, event)
+    else:
+        with pytest.raises(ValueError, match="unproven archive"):
+            verification_history.archive_proof(None, events, planned, event)
 
 
 def interrupted_stage(r, step):

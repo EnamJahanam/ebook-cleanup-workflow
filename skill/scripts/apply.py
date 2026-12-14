@@ -35,6 +35,11 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
             if exists and not (prior and prior["dst"] == row["dst"] and
                                matches(dst, prior["output_sha256"])):
                 raise ValueError(f"output already exists without matching run evidence: {dst}")
+            if not exists and events and (
+                    (events.get(row["src"], "archive_intent") and not events.get(row["src"], "archived"))
+                    or (events.get(row["src"], "restore_intent") and not events.get(row["src"], "restored"))):
+                raise ValueError(f"an archive or restore of {row['src']} is unresolved. "
+                                 "Run recover.py status and resume it before publishing again.")
             expected = row.get("source_sha256")
             archived = events.get(row["src"], "archived") if events else None
             if archived and done_root and not path.exists() and exists:
