@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from common import announce, isbn13, issn8, load_json, save_json, text_key
 from lookup_isbn import compare_record, edition_key
-from metadata import split_creators
+from metadata import creators_agree, split_creators
 from preflight import DEVICE, destination_key
 from scan_ids import context_kind, extract_ids
 
@@ -89,16 +89,37 @@ def _magazine_clue(value: str) -> bool:
     return bool(known and (ISSUE_DATE.search(value) or re.search(r"\d+\s*-\s*\d{4}\b", value)))
 
 
+FULL_DATE = re.compile(rf"\b(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+)?({'|'.join(MONTHS)})\s+"
+                       rf"(?:(\d{{1,2}})(?:st|nd|rd|th)?,?\s+)?((?:19|20)\d{{2}})\b", re.I)
+YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+ISSUE_FIELDS = ("masthead", "issue number", "year", "month", "day", "region")
+
+
+def issue_fields(value: str) -> dict:
+    """Parse one raw issue clue. A field the clue does not state is None."""
+    name = normalize_magazine(value)
+    number = ISSUE.search(value)
+    date = FULL_DATE.search(value)
+    year = date[4] if date else (YEAR.search(value) or [None, None])[1]
+    region = ISSUE_COUNTRY.search(name)
+    in_name = ISSUE.search(name)
+    if ISSUE.match(value):
+        masthead = ""
+    else:
+        masthead = name.split(" - ")[0] if " - " in name else name[:in_name.start()] if in_name else ""
+    return {"masthead": text_key(masthead) or None,
+            "issue number": int(number[1]) if number else None,
+            "year": int(year) if year else None,
+            "month": date[2].casefold() if date else None,
+            "day": int(date[1] or date[3]) if date and (date[1] or date[3]) else None,
+            "region": region[1].upper() if region else None}
+
+
 def _issue_conflicts(clues: list[tuple[str, str]]) -> list[str]:
-    names = [normalize_magazine(value) for value, _ in clues]
-    fields = (("issue number", ISSUE), ("issue month", ISSUE_DATE), ("region", ISSUE_COUNTRY))
-    conflicts = []
-    for field, pattern in fields:
-        values = {tuple(str(int(part)) if part.isdecimal() else part.casefold() for part in match.groups())
-                  for name in names if (match := pattern.search(name))}
-        if len(values) > 1:
-            conflicts.append(field)
-    return conflicts
+    # Missing fields never disagree; any two different stated values do.
+    parsed = [issue_fields(value) for value, _ in clues]
+    return [field for field in ISSUE_FIELDS
+            if len({fields[field] for fields in parsed} - {None}) > 1]
 
 
 def _add_identifiers(entry: dict, item: dict, ids: dict, lookups: dict) -> None:
@@ -229,6 +250,18 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
         if ext == ".epub":
             entry["authors"] = epub.get("authors", epub.get("creator") or [])
             entry["author"] = "; ".join(entry["authors"])
+            if epub.get("main_title") and entry["title"] == epub.get("primary_title"):
+                # The joined title stays for display; the components keep the stored boundary.
+                entry.update(main_title=epub["main_title"], subtitle=epub.get("subtitle") or "")
+        elif creators := meta.get("authors"):
+            if not creators_agree(author, creators):
+                entry["evidence"].append({"source": "embedded_metadata", "kind": "creators",
+                                          "status": "contradiction", "info_author": author,
+                                          "xmp_authors": creators})
+                entry["reason"] = "PDF Info and XMP name different creators"
+                continue
+            entry["authors"] = list(creators)
+            entry["author"] = author = "; ".join(creators)
         _add_identifiers(entry, item, ids.get(src, {}), lookups)
         if any(record.get("status") == "contradiction" for record in entry["evidence"]):
             entry.update(isbn="", issn=[], reason="Printed identifiers or edition evidence conflict")
@@ -254,7 +287,9 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             if conflicts := _issue_conflicts(issue_clues):
                 entry.update(type="magazine", reason=f"Conflicting {' and '.join(conflicts)} evidence")
                 continue
-            issue_clue = issue_clues[0][0] if issue_clues else ""
+            # With no conflicts, the clue stating the most fields names the issue. Ties keep source order.
+            issue_clue = max(issue_clues, default=("", ""),
+                             key=lambda clue: sum(v is not None for v in issue_fields(clue[0]).values()))[0]
             masthead = title and not ISSUE.match(title)
             if not issue_clue or (ISSUE.match(issue_clue) and not masthead):
                 entry.update(type="magazine", reason="Periodical evidence found; issue name needs review")
@@ -268,7 +303,7 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
                          subject=f"{label} magazine issue", keywords=label, keyword_mode="merge",
                          reason="Issue details in the filename or document support a magazine")
         elif book:
-            display_author = " & ".join(entry["authors"] if ext == ".epub" else split_creators(author))
+            display_author = " & ".join(entry["authors"] if "authors" in entry else split_creators(author))
             name = f"{display_author} - {entry['title']}" if display_author else entry["title"]
             entry.update(type="book", action="clean", dst=f"Books/{_portable_component(name)}{ext}",
                          reason="Book format, embedded title and creator, or printed ISBN supports a book")

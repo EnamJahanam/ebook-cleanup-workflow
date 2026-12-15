@@ -55,12 +55,35 @@ def rebuild_report(directory, events):
     save_json(rows, target)
 
 
+def archived_publication(events, name, proof, attempt_id):
+    """The publication that the archive's own verification read back.
+
+    New rows name it by sequence. Older schema 2 rows mean the last publication
+    before that verification. Never search further back for a better match.
+    """
+    checked_at = events.attempt_sequence.get(attempt_id)
+    if checked_at is None:
+        return None
+    if "publication_sequence" in proof:
+        at = proof["publication_sequence"]
+        if type(at) is not int or at >= checked_at:
+            return None
+        return events.publication(name, at=at)[1]
+    return events.publication(name, before=checked_at)[1]
+
+
 def archive_proof(directory, events, planned, event):
-    """A later failed check cannot revoke a prior archive's provenance."""
+    """Prove an archive against the publication its verification read back.
+
+    A later failed check or a later publication cannot revoke a prior archive's
+    provenance. Current output health is checked separately against the newest
+    publication.
+    """
     name = planned["src"]
-    published = events.get(name, "published")
     proof = snapshot(directory, events, event).get(name)
+    published = archived_publication(events, name, proof, event.get("attempt_id")) if proof else None
     if (not proof or not published or proof["action"] != "clean"
+            or proof.get("run_id") != events.run_id or proof.get("plan_sha256") != events.digest
             or proof["outcome"] != "verified" or proof["ok"] is not True or proof["problems"]
             or proof["dst"] != planned["dst"] or published["dst"] != planned["dst"]
             or proof["output_sha256"] != published["output_sha256"]

@@ -90,8 +90,9 @@ def test_render_auto_records_scan_limit_and_explicit_pages_are_respected(tmp_pat
     assert auto["settings"]["dpi"] == 50
     render_pages(p, "3", root, source_path=source_path, scan_limit=1, dpi=50)
     explicit = load_json(record_path)
-    assert not explicit["truncated"] and explicit["pages_inspected"] == 0
-    assert [row["page"] for row in explicit["pages"]] == [3]
+    assert not explicit["truncated"] and explicit["pages_inspected"] == 0 and explicit["scan_limit"] is None
+    # Compatible settings keep the auto page; the diagnostics describe only the latest request.
+    assert [row["page"] for row in explicit["pages"]] == [1, 3]
 
 
 def test_equal_basenames_in_different_folders_keep_their_images(tmp_path):
@@ -217,3 +218,162 @@ def test_restore_uses_frozen_evidence_without_cache(tmp_path):
     shutil.rmtree(root)
     assert run.recover("restore", "--execute", "--src", run.src.name)[0] == 0
     assert run.src.read_bytes() == run.orig
+
+
+def test_r10_incremental_pages_survive(tmp_path):
+    from common import load_json
+    from render_pages import render_pages, render_record_path
+    src, root = make_pdf(tmp_path), tmp_path / "pages"
+    for request in ("1", "2", "2"):
+        render_pages(src, request, root, source_path="scan.pdf", dpi=50)
+    rows = load_json(render_record_path(root, "scan.pdf"))["pages"]
+    assert [item["page"] for item in rows] == [1, 2]
+
+
+def r10_pages(root, source="scan.pdf"):
+    return [item["page"] for item in load_json(render_record_path(root, source))["pages"]]
+
+
+def test_r10_overlap_returns_requested_paths_and_reuses_images(tmp_path, monkeypatch):
+    p, root = make_pdf(tmp_path), tmp_path / "pages"
+    calls = []
+    save = renderer._save_preview
+    monkeypatch.setattr(renderer, "_save_preview", lambda page, path, dpi: (calls.append(page.number + 1),
+                                                                             save(page, path, dpi)))
+    render_pages(p, "1-2", root, source_path="scan.pdf", dpi=50)
+    written = render_pages(p, "2-3", root, source_path="scan.pdf", dpi=50)
+    assert [path.name for path in written] == ["scan - page 002.png", "scan - page 003.png"]
+    assert r10_pages(root) == [1, 2, 3] and calls == [1, 2, 3]
+
+
+@pytest.mark.parametrize("change", ["dpi", "bytes"])
+def test_r10_changed_settings_or_source_start_a_new_record(tmp_path, change):
+    p, root = make_pdf(tmp_path), tmp_path / "pages"
+    old, = render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
+    if change == "bytes":
+        with fitz.open(p) as doc:
+            doc[0].insert_text((72, 120), "New revision")
+            doc.saveIncr()
+    render_pages(p, "2", root, source_path="scan.pdf", dpi=75 if change == "dpi" else 50)
+    record = load_json(render_record_path(root, "scan.pdf"))
+    assert [item["page"] for item in record["pages"]] == [2]
+    assert record["source_sha256"] == sha256_file(p) and old.is_file()
+
+
+@pytest.mark.parametrize("damage", ["missing", "bytes", "header"])
+def test_r10_damaged_carried_page_fails_until_requested_again(tmp_path, damage):
+    p, root = make_pdf(tmp_path), tmp_path / "pages"
+    image, = render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
+    before = render_record_path(root, "scan.pdf").read_bytes()
+    if damage == "missing":
+        image.unlink()
+    elif damage == "bytes":
+        image.write_bytes(image.read_bytes() + b"changed")
+    else:
+        image.write_bytes(b"GIF89a" + image.read_bytes()[6:])
+    with pytest.raises(ValueError, match="Request page 1 again"):
+        render_pages(p, "2", root, source_path="scan.pdf", dpi=50)
+    assert render_record_path(root, "scan.pdf").read_bytes() == before
+    render_pages(p, "1-2", root, source_path="scan.pdf", dpi=50)
+    assert r10_pages(root) == [1, 2] and image.read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("edit", ["json", "src", "path", "duplicate", "range"])
+def test_r10_damaged_record_is_never_merged(tmp_path, edit):
+    from common import save_json
+    p, root = make_pdf(tmp_path), tmp_path / "pages"
+    render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
+    record_path = render_record_path(root, "scan.pdf")
+    record = load_json(record_path)
+    page = record["pages"][0]
+    if edit == "json":
+        record_path.write_text("{", encoding="utf-8")
+    else:
+        if edit == "src":
+            record["src"] = "other.pdf"
+        elif edit == "path":
+            page["file"] = "../outside.png"
+        elif edit == "duplicate":
+            record["pages"].append(dict(page))
+        else:
+            page["page"] = 99
+        save_json(record, record_path)
+    with pytest.raises(ValueError, match="damaged render record"):
+        render_pages(p, "2", root, source_path="scan.pdf", dpi=50)
+
+
+def test_r10_simultaneous_requests_keep_both_pages(tmp_path, monkeypatch):
+    import threading
+    p, root = make_pdf(tmp_path), tmp_path / "pages"
+    started, release = threading.Event(), threading.Event()
+    save = renderer._save_preview
+
+    def slow(page, path, dpi):
+        if page.number == 0:
+            started.set()
+            assert release.wait(10)
+        return save(page, path, dpi)
+
+    monkeypatch.setattr(renderer, "_save_preview", slow)
+    errors = []
+    def request(spec):
+        try:
+            render_pages(p, spec, root, source_path="scan.pdf", dpi=50)
+        except Exception as exc:  # reported below
+            errors.append(exc)
+    first = threading.Thread(target=request, args=("1",))
+    first.start()
+    assert started.wait(10)
+    second = threading.Thread(target=request, args=("2",))
+    second.start()
+    second.join(0.5)
+    assert second.is_alive()          # waits for the first request instead of overwriting it
+    release.set()
+    first.join(10)
+    second.join(20)
+    assert not errors and r10_pages(root) == [1, 2]
+
+
+def test_r10_same_stem_in_two_folders_accumulates_separately(tmp_path):
+    root = tmp_path / "pages"
+    for sub, spec in (("a", "1"), ("b", "2"), ("a", "3")):
+        folder = tmp_path / sub
+        folder.mkdir(exist_ok=True)
+        p = folder / "scan.pdf"
+        if not p.exists():
+            make_pdf(folder)
+        render_pages(p, spec, root, source_path=f"{sub}/scan.pdf", dpi=50)
+    assert r10_pages(root, "a/scan.pdf") == [1, 3] and r10_pages(root, "b/scan.pdf") == [2]
+
+
+def test_r10_pages_rendered_separately_are_cited_and_approved(tmp_path, monkeypatch):
+    import preview
+    import test_review_regressions as fixture
+    from common import save_json
+    from test_review_regressions import Run, call, read
+
+    single = fixture.pdf
+
+    def two_pages(path, *args):
+        single(path, *args)
+        with fitz.open(path) as doc:
+            doc.new_page()
+            doc.saveIncr()
+
+    monkeypatch.setattr(fixture, "pdf", two_pages)
+    run = Run(tmp_path, "both", "retain")
+    monkeypatch.setattr(fixture, "pdf", single)
+    run.row["evidence"] += [{"source": "rendered_page", "page": 1}, {"source": "rendered_page", "page": 2}]
+    save_json([run.row], run.man)
+    root = run.run / "pages"
+    render_pages(run.src, "1", root, dpi=50, source_path=run.src.name)
+    call(preview, "--run-dir", run.run, expect=1)
+    render_pages(run.src, "2", root, dpi=50, source_path=run.src.name)
+    run.approve()
+    frozen, = read(run.run / "approved.json")["payload"]["visual_evidence"]
+    assert [page["page"] for page in frozen["pages"]] == [1, 2]
+    run.publish()
+    assert run.dst.is_file()
+    # A later render with other settings replaces the cache but not the frozen approval.
+    render_pages(run.src, "1", root, dpi=75, source_path=run.src.name)
+    assert run.recover("status")[0] == 0

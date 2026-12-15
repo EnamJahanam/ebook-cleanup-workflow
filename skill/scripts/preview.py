@@ -10,11 +10,12 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from common import announce, load_json, save_json, save_text, sha256_file
+from common import announce, load_json, save_json, sha256_file
 from metadata import keyword_changes, proposed_keywords, read_pdf_stores
 from preflight import library_path, checked_target, check_collisions
 from archive_metadata import capture_mtime
 from render_pages import render_record_path, source_key, validate_descriptors
+from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
 from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
 
 
@@ -97,6 +98,12 @@ def preview(directory, config, manifest):
         proposed = {key: row[key] for key in ("title", "author", "authors", "author_warning", "isbn", "isbn_reason",
                                               "issn", "publisher", "date", "keywords", "keyword_mode", "subject")
                     if row.get(key)}
+        # An empty subtitle is a recorded value, so show both components whenever the row has them.
+        proposed.update({key: row[key] for key in ("main_title", "subtitle") if key in row})
+        if (src.lower().endswith(".pdf") and "authors" not in row
+                and any(mark in row.get("author", "") for mark in ";&")):
+            proposed["author_warning"] = ("Separators will split this PDF author into several XMP creators. "
+                                          "Record an authors array to keep or change the boundaries.")
         if row.get("keyword_mode") and row["action"] == "clean":
             try:
                 info, xmp, _ = read_pdf_stores(library_path(source, src))
@@ -153,12 +160,20 @@ def html_preview(record, run_dir=None):
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
+    # Only the digest-bound configuration, so the roots shown are the roots approved.
+    config = record["payload"]["config"]
+    archive = (escape(config["done"]) if config["archive_mode"] == "archive" and config.get("done")
+               else "inactive: sources stay in place")
+    roots = (f'<dl><dt>Source root</dt><dd><code>{escape(config["source"])}</code></dd>'
+             f'<dt>Output root</dt><dd><code>{escape(config["output"])}</code></dd>'
+             f'<dt>Archive mode</dt><dd><code>{escape(config["archive_mode"])}</code></dd>'
+             f'<dt>Archive root</dt><dd><code>{archive}</code></dd></dl>')
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cleanup preview</title>'
         '<style>body{font:16px system-ui;margin:2rem;color:#182737}table{border-collapse:collapse}'
         'th,td{padding:.6rem;border:1px solid #b9c6d2;text-align:left;vertical-align:top}'
         'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}</style><h1>Cleanup preview</h1>'
-        f'<p>Plan <code>{escape(record["digest"])}</code></p>'
+        f'<p>Plan <code>{escape(record["digest"])}</code></p>{roots}'
         f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
         f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'
         '<table><thead><tr><th>Source</th><th>Action</th><th>Output</th><th>Before</th><th>Proposed</th>'
@@ -167,10 +182,31 @@ def html_preview(record, run_dir=None):
     )
 
 
+def preview_page(directory, config, replace_report=False):
+    """Check reports/preview.html before preview.json is written."""
+    target = directory.joinpath(*PREVIEW_PAGE)
+    return destination(target, ".html", "preview", run_inputs(directory), directory=directory,
+                       config=config, replace_report=replace_report,
+                       hint=f"{target} was not written by this run's preview. Review it, then rename "
+                            "it or rerun preview with --replace-report.")
+
+
+def require_displayed_page(directory, config, displayed):
+    """Approval needs the page published for exactly this preview.json, with its receipt."""
+    page = preview_page(directory, config)
+    _, owned = receipt(directory, page.target, config["run_id"], "preview", page.inputs)
+    if (not owned or page.prior is None or page.prior[-1] != owned
+            or page.target.read_text(encoding="utf-8") != html_preview(displayed)):
+        raise ValueError("reports/preview.html does not match preview.json. Run preview again "
+                         "and review the page before approving.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--approve", metavar="DIGEST")
+    parser.add_argument("--replace-report", action="store_true",
+                        help="replace a reviewed reports/preview.html that this run did not write")
     args = parser.parse_args(argv)
     directory = args.run_dir.resolve()
     try:
@@ -188,12 +224,14 @@ def main(argv=None):
                     raise ValueError("another plan is approved. Start a new run.")
                 if current["conflicts"] or not current["rows"]:
                     raise ValueError("cannot approve an empty or conflicting preview")
+                require_displayed_page(directory, config, displayed)
                 save_json({"digest": args.approve, "payload": current["payload"]},
                           directory / "approved.json")
                 announce(f"Approved {args.approve}")
                 return 0
+            page = preview_page(directory, config, args.replace_report)
             save_json(current, directory / "preview.json")
-            save_text(html_preview(current, directory), directory / "reports" / "preview.html")
+            page.publish(html_preview(current, directory))
         announce(f"Plan {current['digest']} · {len(current['rows'])} entries")
         for problem in current["conflicts"]:
             announce(f"FAIL: {problem}")

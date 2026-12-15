@@ -5,8 +5,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -118,6 +120,69 @@ def validate_descriptors(descriptors, entries, inventory):
                     raise ValueError(f"missing cited rendered page {page}: {src}")
 
 
+PNG_HEADER = b"\x89PNG\r\n\x1a\n"
+
+
+def _intact(path: Path, digest: str) -> bool:
+    if not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        if stream.read(8) != PNG_HEADER:
+            return False
+    return sha256_file(path) == digest
+
+
+@contextmanager
+def _record_lock(record_path: Path):
+    """Wait for other renders of the same source, so each request merges into the latest record.
+
+    Same msvcrt and fcntl pattern as run_state.run_lock, blocking instead of failing at once.
+    The OS releases the lock when the process ends."""
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    with (record_path.parent / ".render.lock").open("a+b") as stream:
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _prior_pages(record_path, source_path, source_hash, settings, cache_key, stem, page_count):
+    """Pages of the existing record that a new request may keep, by page number.
+
+    A record for another source revision or other settings is replaced, never merged."""
+    if not record_path.exists():
+        return {}
+    damaged = f"damaged render record {record_path}. Delete it to render this source again."
+    try:
+        previous = load_json(record_path)
+    except ValueError as exc:
+        raise ValueError(damaged) from exc
+    if (not isinstance(previous, dict) or previous.get("src") != source_path
+            or not isinstance(previous.get("pages"), list)):
+        raise ValueError(damaged)
+    if previous.get("source_sha256") != source_hash or previous.get("settings") != settings:
+        return {}
+    pages = {}
+    for item in previous["pages"]:
+        n = item.get("page") if isinstance(item, dict) else None
+        if (not isinstance(item, dict) or set(item) != {"page", "file", "sha256"} or type(n) is not int
+                or not 1 <= n <= page_count or n in pages
+                or item["file"] != f"{cache_key}/{stem} - page {n:03d}.png"
+                or not isinstance(item["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", item["sha256"])):
+            raise ValueError(damaged)
+        pages[n] = item
+    return pages
+
+
 def _file_signature(path: Path) -> tuple[int, int, int, int]:
     stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
@@ -153,19 +218,11 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
     settings = _settings(dpi, fitz.VersionBind)
     cache_key = _cache_key(source_hash, settings)
 
-    prior = {}
-    try:
-        previous = load_json(record_path)
-        if isinstance(previous, dict) and previous.get("src") == source_path and (
-            previous.get("settings") == settings and previous.get("source_sha256") == source_hash
-        ):
-            prior = {item["file"]: item["sha256"] for item in previous.get("pages", [])}
-    except (KeyError, OSError, TypeError, ValueError):
-        pass
-
-    with fitz.open(src) as doc:
+    with _record_lock(record_path), fitz.open(src) as doc:
         if doc.needs_pass:
             raise ValueError("PDF is password protected")
+        prior = _prior_pages(record_path, source_path, source_hash, settings, cache_key, src.stem,
+                             doc.page_count)
         if isinstance(pages, str):
             pages = parse_page_spec(pages, doc.page_count)
         inspected = 0
@@ -177,23 +234,31 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
         if any(type(page) is not int or not 1 <= page <= doc.page_count for page in pages):
             raise ValueError(f"page numbers must be between 1 and {doc.page_count}")
         written = []
-        rendered = []
         for number in dict.fromkeys(pages):
             relative = f"{cache_key}/{src.stem} - page {number:03d}.png"
             path = library_path(record_path.parent, relative)
-            if relative in prior and path.is_file() and sha256_file(path) == prior[relative]:
-                digest = prior[relative]
+            if number in prior and _intact(path, prior[number]["sha256"]):
+                digest = prior[number]["sha256"]
             else:
+                # A requested page is rendered again when missing or damaged: deliberate regeneration.
                 _save_preview(doc[number - 1], path, dpi)
                 digest = sha256_file(path)
             written.append(path)
-            rendered.append({"page": number, "file": relative, "sha256": digest})
+            prior[number] = {"page": number, "file": relative, "sha256": digest}
+        for number, item in prior.items():
+            path = library_path(record_path.parent, item["file"])
+            if path not in written and not _intact(path, item["sha256"]):
+                raise ValueError(f"rendered page {number} changed or is missing: {path}. "
+                                 f"Request page {number} again to render it afresh.")
         truncated = automatic and inspected < doc.page_count
-    if _file_signature(src) != signature:
-        raise OSError("PDF changed during rendering")
-    save_json({"src": source_path, "source_sha256": source_hash, "settings": settings,
-               "pages_inspected": inspected, "truncated": truncated,
-               "scan_limit": scan_limit if automatic else None, "pages": rendered}, record_path)
+        if _file_signature(src) != signature or sha256_file(src) != source_hash:
+            raise OSError("PDF changed during rendering")
+        # pages accumulates every compatible request; pages_inspected, truncated and scan_limit
+        # describe only this request.
+        save_json({"src": source_path, "source_sha256": source_hash, "settings": settings,
+                   "pages_inspected": inspected, "truncated": truncated,
+                   "scan_limit": scan_limit if automatic else None,
+                   "pages": [prior[n] for n in sorted(prior)]}, record_path)
     return written
 
 

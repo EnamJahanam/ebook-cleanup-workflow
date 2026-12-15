@@ -98,9 +98,10 @@ def test_f02_restore_after_recheck(tmp_path):
 def test_f02_interrupted(tmp_path):
     r = Run(tmp_path, "intent")
     r.archive()
-    last = sorted((r.run / "events").glob("*.json"))[-1]
-    assert read(last)["operation"] == "archived"
-    last.rename(r.base / "withheld.json")
+    last = sorted((r.run / "events").glob("*.json"))[-2:]
+    assert [read(e)["operation"] for e in last] == ["archived", "archive_stage_closed"]
+    for event in last:
+        event.rename(r.base / f"withheld-{event.name}")
     call(verify, r.man)
     for _ in range(2):
         assert r.recover("resume")[0] == 0
@@ -263,3 +264,60 @@ def test_f12_custom_agent(tmp_path):
         install_agents(bundled, target, "2.4.5")
     assert custom.read_bytes() == b"mine"
     assert not (target / "pdf-documenter.md").exists()
+
+
+def test_r13_preview_shows_resolved_roots(tmp_path):
+    import html
+    r = Run(tmp_path, "A & B")
+    call(preview, "--run-dir", r.run)
+    page = (r.run / "reports/preview.html").read_text(encoding="utf-8")
+    config = read(r.run / "run.json")
+    for key in ("source", "output", "done", "archive_mode"):
+        assert html.escape(config[key], quote=True) in page
+    assert read(r.run / "preview.json")["digest"] in page
+
+
+def r13_page(r):
+    return (r.run / "reports/preview.html").read_text(encoding="utf-8")
+
+
+def test_r13_retain_marks_archive_inactive(tmp_path):
+    r = Run(tmp_path, "retain", "retain")
+    call(preview, "--run-dir", r.run)
+    config, page = read(r.run / "run.json"), r13_page(r)
+    assert config["archive_mode"] == "retain"
+    assert "<dt>Archive mode</dt><dd><code>retain</code>" in page
+    assert "<dt>Archive root</dt><dd><code>inactive: sources stay in place</code>" in page
+
+
+def test_r13_unicode_ampersand_and_long_roots_are_escaped_whole(tmp_path):
+    import html
+    r = Run(tmp_path, "東京 & 'Ü' " + "long-directory-name-" * 6)
+    call(preview, "--run-dir", r.run)
+    config, page = read(r.run / "run.json"), r13_page(r)
+    for key in ("source", "output", "done"):
+        assert f"<code>{html.escape(config[key], quote=True)}</code>" in page
+    assert "'Ü'" not in page and "&#x27;Ü&#x27;" in page and "code{overflow-wrap:anywhere}" in page
+
+
+def test_r13_changed_output_root_changes_display_and_digest(tmp_path):
+    from common import save_json
+    r = Run(tmp_path, "roots")
+    call(preview, "--run-dir", r.run)
+    old_digest, old_page = read(r.run / "preview.json")["digest"], r13_page(r)
+    config = read(r.run / "run.json")
+    moved = str(Path(config["output"]).with_name("Elsewhere"))
+    save_json(dict(config, output=moved), r.run / "run.json")
+    call(preview, "--run-dir", r.run)
+    new_digest, new_page = read(r.run / "preview.json")["digest"], r13_page(r)
+    assert new_digest != old_digest
+    assert config["output"] in old_page and config["output"] not in new_page.replace(moved, "")
+    assert moved in new_page and new_digest in new_page
+    # Rows are identical, so only the roots block and the digest differ.
+    # The space estimate reads live free space, so compare the roots block and the rows.
+    strip = lambda page, digest, root: (page.split("<details>")[0].replace(digest, "D").replace(root, "R"),
+                                        page.split("</details>")[1].replace(root, "R"))
+    assert strip(old_page, old_digest, config["output"]) == strip(new_page, new_digest, moved)
+    assert call(preview, "--run-dir", r.run, "--approve", old_digest, expect=None)[0] != 0
+    assert not (r.run / "approved.json").exists()
+    call(preview, "--run-dir", r.run, "--approve", new_digest)

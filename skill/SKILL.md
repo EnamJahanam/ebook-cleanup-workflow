@@ -39,7 +39,7 @@ python "$scriptDir\build_manifest.py" $inventory --ids "$runDir\ids.json" -o $ma
 
 Read the inventory, identifier candidates and duplicate groups. Curate every manifest row using the cover, title page, imprint, embedded metadata, and corroborating catalogue records. Record the evidence and the reason for review, copy-only, duplicate or hold decisions. Use `hold` for unreadable files and unresolved path conflicts. Use `review` when the bytes can be preserved but identity, title, issue, or edition still needs a decision.
 
-Inspect only the pages needed for identification. Render incrementally to the run's `pages/` directory. Masked text, ambiguous scans, or images you cannot inspect require an explicit review reason. Read the actual rendered image before using it as evidence.
+Inspect only the pages needed for identification. Render incrementally to the run's `pages/` directory. Each request adds its pages to the source's record while the source bytes and render settings stay the same, so pages rendered separately can all be cited. A changed source or DPI starts a new record. `pages_inspected`, `truncated` and `scan_limit` describe only the latest request, and the command prints only the pages it was asked for. A carried page whose image is missing or altered stops the render. Request that page again to render it afresh. Rendering after approval changes the cache, not the approved evidence, and apply refuses to start while the two differ. Masked text, ambiguous scans, or images you cannot inspect require an explicit review reason. Read the actual rendered image before using it as evidence.
 
 ```powershell
 python "$scriptDir\render_pages.py" "$source\sample.pdf" --source-path "sample.pdf" --pages 1-3 -o "$runDir\pages"
@@ -55,18 +55,20 @@ python "$scriptDir\dedupe.py" $inventory --manifest $manifest -o "$runDir\near.j
 python "$scriptDir\preview.py" --run-dir $runDir
 ```
 
-Resolve duplicate suggestions with the user when the edition or keeper is uncertain. Keep each legitimate format and record the selected keeper for a duplicate. Show `reports/preview.html` with the digest, each destination and action, reasons, conflicts, copy-space estimate and intended archive moves. After any edit, build and show a new preview.
+Resolve duplicate suggestions with the user when the edition or keeper is uncertain. Keep each legitimate format and record the selected keeper for a duplicate. Show `reports/preview.html` with the digest, the full source and output roots, the archive mode and archive root, each destination and action, reasons, conflicts, copy-space estimate and intended archive moves. After any edit, build and show a new preview.
+
+Preview publishes `reports/preview.html` with a receipt for this run. If that page already exists and this run's preview did not write it, preview stops before writing anything. Review the existing page, then rename it or rerun preview with `--replace-report`. Approval requires the page written for the current `preview.json`. If the page could not be written, run preview again before approving.
 
 ### Check evidence before approval
 
 - Cite inspected pages with entries such as `{"source":"rendered_page","page":1}` in the evidence list. Keep the images and their render records until publication. A change to any linked image requires another preview. Older attempts can still be audited or restored after the image cache is removed.
-- Check the printed context of each ISBN. Leave incidental or uncertain candidates in evidence. When explicitly selecting an ambiguous identifier, enter the edition evidence in `isbn_reason`. Keep each EPUB author as a separate string in `authors` and synchronize the semicolon-separated display field. An ampersand can be part of a single organization name.
+- Check the printed context of each ISBN. Leave incidental or uncertain candidates in evidence. Set `isbn` without `isbn_reason` only when exactly one supported candidate matches it and nothing contradicts it. For any other ISBN, including one with no candidate at all, enter the edition evidence in `isbn_reason`. A run approved under the earlier rule will not publish an unsupported ISBN. Start a new run that records the reason or leaves the ISBN blank. Keep each EPUB or PDF author as a separate string in `authors` and synchronize the semicolon-separated display field. An ampersand or semicolon can be part of a single organization name. A PDF proposal uses the ordered XMP creators when they agree with the Info author. If the two disagree, the row goes to review with both shown. A PDF author without `authors` is split at each `;` and `&`, and the preview warns about it.
 - Generated PDF keywords merge with existing tags. Check the Info and XMP changes separately. Choose `"keyword_mode":"replace"` only for deliberate replacement and review removals before approval.
 - Archive preview blocks an existing file in a destination directory path, Windows named streams or an inability to enumerate streams. Choose retain mode or an explicit non-archival action for affected originals. A hold blocks the archive batch. Preserve the original when its data cannot be transferred safely.
 
 ## Apply, verify and reconcile
 
-After the user approves the displayed digest, set `$approvedDigest` to that exact value. The digest records the proposed state alongside the approval decision. Stop the execution sequence if a command fails.
+Before approval, the user compares the source root, output root, archive mode and archive root beside the digest with the intended library locations. In retain mode the archive root shows as inactive. The digest binds these roots, so a changed root needs a new preview and digest. After the user approves the displayed digest, set `$approvedDigest` to that exact value. The digest records the proposed state alongside the approval decision. Stop the execution sequence if a command fails.
 
 ```powershell
 python "$scriptDir\preview.py" --run-dir $runDir --approve $approvedDigest
@@ -108,6 +110,10 @@ python "$scriptDir/recover.py" status --run-dir $runDir
 python "$scriptDir/recover.py" rebuild-report --run-dir $runDir
 ~~~
 
+Each copy is staged in a private `.pdf-cleanup-*` folder holding an ownership marker and one staged file. Apply, archive, resume and restore remove a leftover stage only when its marker, folder identity and contents match the run's records. Otherwise they print `KEPT <path>` and leave the folder in place. Staging folders recorded by older versions are never removed automatically. Inspect a kept folder before deleting anything in it.
+
 Stop on an unexplained conflict. Preserve the paths and hashes shown, including private retirement locations. A restored original stays in place on resume. Moving that original again requires a separately approved run. If a restore was interrupted, repeat the same named restore preview and execution after checking the archive.
 
-Use report extensions .md and .html. An unchanged report owned by the run can be refreshed. To replace another existing report, inspect it first and use --replace-report only with explicit authorization. This flag cannot override library, input or extension protections.
+Use report extensions .md and .html. `reports/preview.html` is reserved for preview. An unchanged report owned by the run can be refreshed. To replace another existing report, inspect it first and use --replace-report only with explicit authorization. This flag cannot override library, input or extension protections.
+
+Optional `--log` files for apply and archive use `.log`, at the run root or under `reports/`. Alternate `-o` output for verify and audit uses `.json` under `reports/`. A new path outside every run directory and library folder also works. An existing file is replaced only when the same command wrote it for this run. Otherwise choose a new path. A destination inside another run, a library folder, a linked folder or an input file is refused before any file changes.

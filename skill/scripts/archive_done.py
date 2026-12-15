@@ -6,14 +6,15 @@ import sys
 from tempfile import mkdtemp
 from pathlib import Path
 
-from common import announce, load_json, save_text
+from common import announce, load_json
 from archive_metadata import capture_mtime, check_metadata
 from preflight import library_path, checked_target, check_collisions
 from reconcile import original_state
+from report_output import log_destination, publish_locked
 from run_state import require_current
 from verification_history import archive_proof, current_attempt
-from publish import discard_staging, publish_new, staged_copy, sync_directory
-from run_state import Events, approved_plan, load_config, matches, record_destination, run_directory, run_lock, source_paths
+from publish import discard_recorded_stage, publish_new, staged_copy, sync_directory
+from run_state import Events, approved_plan, load_config, matches, run_directory, run_lock, source_paths
 from verification_run import output_matches, report_index
 
 
@@ -88,7 +89,7 @@ def archive_run(directory, config, manifest, rows, *, dry_run=False):
                 messages.append(f"RESTORED {name} (retained)")
                 continue
             if not dry_run:
-                discard_staging(dst, events.get(name, "archive_stage"))
+                discard_recorded_stage(events, name, "archive_stage", dst, (fingerprint,))
             if state == "archived":
                 if not dry_run and not events.get(name, "archived"):
                     intent = events.get(name, "archive_intent")
@@ -112,13 +113,17 @@ def archive_run(directory, config, manifest, rows, *, dry_run=False):
             if dry_run:
                 messages.append(f"MOVE {name} -> {dst}")
                 continue
-            def started(folder):
-                events.add(name, "archive_stage", stage=str(folder))
+            def started(record):
+                events.add(name, "archive_stage", **record)
+
+            def closed(stage_id):
+                events.add(name, "archive_stage_closed", stage_id=stage_id)
 
             check_metadata(src, stamp)
             proof = dict(source_sha256=fingerprint, mtime_ns=stamp, attempt_id=attempt["attempt_id"],
                          verification_sha256=attempt["verification_sha256"])
-            with staged_copy(src, dst, opened=started, mtime_ns=stamp) as staged:
+            with staged_copy(src, dst, opened=started, closed=closed, mtime_ns=stamp) as stage:
+                staged = stage.path
                 if not matches(staged, fingerprint):
                     raise ValueError(f"archive copy mismatch: {name}")
                 retire_dir = Path(mkdtemp(prefix=".pdf-cleanup-retire-", dir=src.parent))
@@ -162,19 +167,24 @@ def main(argv=None):
     try:
         directory = run_directory(args.run_dir, args.manifest)
         manifest = load_json(args.manifest)
+        target = None
         if not directory:
+            if args.log:
+                target = log_destination(args.log, "archive_done", (args.manifest, args.verify_report),
+                                         roots=(args.source, args.done))
             lines = archive_done(manifest, [], args.source, args.done, args.dry_run)
         else:
             config = load_config(directory, source=args.source, done=args.done)
             if args.log:
-                record_destination(args.log, directory, config)
+                target = log_destination(args.log, "archive_done", (args.manifest, args.verify_report),
+                                         directory=directory, config=config)
             if args.verify_report.resolve() != directory / "verify_report.json":
                 raise ValueError("use the run's verify_report.json")
             lines = archive_run(directory, config, manifest, load_json(args.verify_report),
                                 dry_run=args.dry_run)
         message = "\n".join(lines) or "No originals eligible for archive"
-        if args.log and directory:
-            save_text(message, args.log)
+        if target:
+            publish_locked(target, message)
         announce(message)
         return int(any(line.startswith("FAIL") for line in lines))
     except (ValueError, OSError, RuntimeError, KeyError) as exc:

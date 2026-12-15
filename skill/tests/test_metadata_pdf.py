@@ -172,3 +172,157 @@ def test_managed_preview_lists_explicit_removals_for_each_store(tmp_path):
     assert effects["Info"]["issn_removed"] == ["0317-8471"]
     assert effects["XMP"]["removed"] == []
     assert effects["Info"]["after"] == effects["XMP"]["after"] == ["T3"]
+
+
+def test_r08_preserve_single_pdf_creator(tmp_path):
+    import pikepdf
+    from test_review_regressions import pdf, inventory, build_manifest, apply
+    from metadata import read_pdf_stores
+    source = tmp_path / "source"
+    source.mkdir()
+    pdf(tmp_path / "base.pdf")
+    book = source / "org.pdf"
+    with pikepdf.open(tmp_path / "base.pdf") as doc:
+        doc.docinfo["/Author"] = "Smith & Sons"
+        with doc.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as xmp:
+            xmp["dc:creator"] = ["Smith & Sons"]
+        doc.save(book)
+    row, = build_manifest.build_entries(inventory.inventory_dir(source))
+    output = tmp_path / "out"
+    assert apply.apply_manifest([row], source, output, None)[0].startswith("OK")
+    assert read_pdf_stores(output / row["dst"])[1]["author"] == ["Smith & Sons"]
+
+
+def structured_pdf(path, info, creators):
+    import pikepdf
+    from test_review_regressions import pdf
+    pdf(path.with_suffix(".base.pdf"))
+    with pikepdf.open(path.with_suffix(".base.pdf")) as doc:
+        doc.docinfo["/Author"] = info
+        with doc.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as xmp:
+            xmp["dc:creator"] = creators
+        doc.save(path)
+    path.with_suffix(".base.pdf").unlink()
+    return path
+
+
+CREATORS = [
+    ("Smith & Sons", ["Smith & Sons"]),
+    ("Research; Development Unit", ["Research; Development Unit"]),
+    ("Lee & Rivera", ["Lee", "Rivera"]),
+    ("Smith & Sons; Ana Lee", ["Smith & Sons", "Ana Lee"]),
+    ("José Crès; Zoë Ōta", ["José Crès", "Zoë Ōta"]),
+]
+
+
+@pytest.mark.parametrize("info, creators", CREATORS)
+def test_r08_structured_creators_survive_proposal_writing_and_readback(tmp_path, info, creators):
+    from test_review_regressions import inventory, build_manifest, apply
+    from metadata import read_pdf_stores
+    from verify import verify_file
+    source = tmp_path / "source"
+    source.mkdir()
+    structured_pdf(source / "book.pdf", info, creators)
+    item, = inventory.inventory_dir(source)
+    assert item["meta"]["author"] == info and item["meta"]["authors"] == creators
+    row, = build_manifest.build_entries([item])
+    assert row["authors"] == creators and row["author"] == "; ".join(creators)
+    assert row["dst"] == f"Books/{' & '.join(creators)} - Title.pdf"
+    output = tmp_path / "out"
+    assert apply.apply_manifest([row], source, output, None)[0].startswith("OK")
+    stored_info, stored_xmp, _ = read_pdf_stores(output / row["dst"])
+    assert stored_xmp["author"] == creators and stored_info["author"] == "; ".join(creators)
+    result = verify_file(source / "book.pdf", output / row["dst"], row)
+    assert result["ok"] and result["field_status"]["author"] == "confirmed", result["problems"]
+    assert result["observed_after"]["author"] == creators
+
+
+def test_r08_disagreeing_stores_are_shown_and_reviewed(tmp_path):
+    from test_review_regressions import inventory, build_manifest
+    source = tmp_path / "source"
+    source.mkdir()
+    structured_pdf(source / "book.pdf", "Someone Else", ["Smith & Sons"])
+    row, = build_manifest.build_entries(inventory.inventory_dir(source))
+    assert row["action"] == "review" and row["reason"] == "PDF Info and XMP name different creators"
+    assert {"source": "embedded_metadata", "kind": "creators", "status": "contradiction",
+            "info_author": "Someone Else", "xmp_authors": ["Smith & Sons"]} in row["evidence"]
+    assert "authors" not in row
+
+
+def test_r08_deliberately_split_output_fails_independent_readback(tmp_path):
+    from verify import verify_file
+    source = structured_pdf(tmp_path / "source.pdf", "Smith & Sons", ["Smith & Sons"])
+    wrong = structured_pdf(tmp_path / "wrong.pdf", "Smith & Sons", ["Smith", "Sons"])
+    entry = {"src": "source.pdf", "dst": "wrong.pdf", "action": "clean",
+             "authors": ["Smith & Sons"], "author": "Smith & Sons"}
+    result = verify_file(source, wrong, entry)
+    assert not result["ok"] and "PDF XMP author mismatch" in result["problems"]
+    assert "PDF Info author mismatch" not in result["problems"]
+
+
+def test_r08_intentional_edit_is_written_as_approved(tmp_path):
+    from metadata import read_pdf_stores
+    from verify import verify_file
+    source = structured_pdf(tmp_path / "source.pdf", "Smith & Sons", ["Smith & Sons"])
+    target = tmp_path / "target.pdf"
+    target.write_bytes(source.read_bytes())
+    entry = {"src": "source.pdf", "dst": "target.pdf", "action": "clean",
+             "authors": ["Smith", "Sons"], "author": "Smith; Sons"}
+    write_pdf_meta(target, entry)
+    assert read_pdf_stores(target)[1]["author"] == ["Smith", "Sons"]
+    assert verify_file(source, target, entry)["ok"]
+
+
+def test_r08_proposal_keeps_known_list_and_replays_old_payloads():
+    from proposal import prepare_row
+    known = {"meta": {"author": "Smith & Sons", "authors": ["Smith & Sons"]}}
+    unchanged = {"src": "org.pdf", "author": "Smith & Sons"}
+    prepare_row(unchanged, known)
+    assert unchanged == {"src": "org.pdf", "author": "Smith & Sons", "authors": ["Smith & Sons"]}
+    edited = {"src": "org.pdf", "author": "Smith & Daughters"}
+    prepare_row(edited, known)
+    assert edited == {"src": "org.pdf", "author": "Smith & Daughters"}
+    historical = {"src": "org.pdf", "author": "Smith & Sons"}
+    prepare_row(historical, {"meta": {"author": "Smith & Sons"}})
+    assert historical == {"src": "org.pdf", "author": "Smith & Sons"}
+    for authors in (["Smith & Sons", ""], "Smith & Sons", [3]):
+        with pytest.raises(ValueError, match="authors"):
+            prepare_row({"src": "org.pdf", "authors": authors}, known)
+    with pytest.raises(ValueError, match="synchronize"):
+        prepare_row({"src": "org.pdf", "authors": ["Smith & Sons"], "author": "Smith"}, known)
+    with pytest.raises(ValueError, match="EPUB and PDF only"):
+        prepare_row({"src": "org.mobi", "authors": ["Smith & Sons"]}, {})
+
+
+def test_r08_unreadable_xmp_keeps_the_pdf_readable(tmp_path):
+    import pikepdf
+    path = structured_pdf(tmp_path / "book.pdf", "Smith & Sons", ["Smith & Sons"])
+    with pikepdf.open(path, allow_overwriting_input=True) as doc:
+        doc.Root.Metadata.write(b"<?xml version='1.0'?><a><b></a>")
+        doc.save(path, fix_metadata_version=False)
+    result = read_pdf_meta(path)
+    assert result["meta"]["author"] == "Smith & Sons" and "authors" not in result["meta"]
+    assert result["meta"]["xmp_error"].startswith("XMP metadata unreadable")
+
+
+def test_r08_report_shows_creator_boundaries():
+    from report import metadata_diffs
+    row = {"observed_before": {"author": ["Smith, John"]}, "observed_after": {"author": ["Smith", "John"]},
+           "proposed": {"author": ["Smith, John"]}, "field_status": {"author": "failed"}}
+    assert list(metadata_diffs(row)) == [("author", '["Smith, John"]', '["Smith", "John"]',
+                                          '["Smith, John"]', "failed")]
+
+
+def test_r08_preview_flags_edited_separators_without_changing_the_plan(tmp_path):
+    import json
+    from test_review_regressions import Run, call, read
+    import preview
+    r = Run(tmp_path, "edited", "retain")
+    rows = read(r.man)
+    rows[0]["author"] = "Smith & Sons"
+    rows[0].pop("authors", None)
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    call(preview, "--run-dir", r.run)
+    record = read(r.run / "preview.json")
+    assert "Separators will split" in record["rows"][0]["proposed"]["author_warning"]
+    assert "author_warning" not in record["payload"]["entries"][0]

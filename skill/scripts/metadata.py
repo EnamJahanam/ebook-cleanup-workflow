@@ -57,6 +57,28 @@ def checked_authors(entry: dict) -> list[str]:
     return list(names)
 
 
+def creators_agree(display: str, names: list[str]) -> bool:
+    """Whether a PDF Info display names the same ordered creators as an XMP list."""
+    if not normalized(display):
+        return True
+    wanted = [normalized(name) for name in names]
+    joined = {normalized(sep.join(names)) for sep in ("; ", " & ", ", ", " and ")}
+    return normalized(display) in joined or [normalized(n) for n in split_creators(display)] == wanted
+
+
+def pdf_authors(entry: dict, meta: dict) -> list[str] | None:
+    """The structured creators for a PDF row, or None for the legacy delimiter split.
+
+    An explicit authors array wins. Otherwise an unchanged display keeps the known XMP list."""
+    if "authors" in entry:
+        return checked_authors(entry)
+    known, display = meta.get("authors") or [], entry.get("author") or ""
+    if known and (display == "; ".join(known) or (display == meta.get("author", "")
+                                                   and creators_agree(display, known))):
+        return list(known)
+    return None
+
+
 def epub_authors(entry: dict, existing: list[str]) -> list[str]:
     if "authors" in entry:
         return checked_authors(entry)
@@ -158,9 +180,21 @@ def _pdf_document(path: Path):
     return doc
 
 
+def _xmp_creators(path: Path) -> list[str]:
+    with pikepdf.open(path, attempt_recovery=False) as pdf:
+        xmp = pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True)
+        return metadata_values(xmp.get("dc:creator"))
+
+
 def read_pdf_meta(path: Path) -> dict:
     with _pdf_document(path) as doc:
         meta = {k: v for k, v in doc.metadata.items() if v}
+        # Info /Author is one display string; XMP dc:creator keeps the ordered creator boundaries.
+        try:
+            if creators := _xmp_creators(path):
+                meta["authors"] = creators
+        except Exception as exc:  # A damaged XMP packet must not make a readable PDF unreadable.
+            meta["xmp_error"] = f"XMP metadata unreadable: {exc}"
         for i in range(min(3, doc.page_count)):
             text = "\n".join(normalized(line) for line in doc[i].get_text().splitlines()).strip()
             if text:
@@ -265,8 +299,10 @@ def write_pdf_meta(path: Path, entry: dict) -> None:
                     if value := entry.get(field):
                         if field in INFO_FIELDS:
                             pdf.docinfo[INFO_FIELDS[field]] = value
-                        xmp[XMP_FIELDS[field]] = (split_creators(value) if field == "author"
-                                                  else [value] if field == "publisher" else value)
+                        if field == "author":
+                            # The approved list goes to XMP as is; only legacy rows fall back to a split.
+                            value = checked_authors(entry) if entry.get("authors") else split_creators(value)
+                        xmp[XMP_FIELDS[field]] = [value] if field == "publisher" else value
                 if entry.get("keywords") or entry.get("issn") or "keyword_mode" in entry:
                     pdf.docinfo["/Keywords"] = proposed_keywords(str(pdf.docinfo.get("/Keywords", "")), entry)
                     xmp["pdf:Keywords"] = proposed_keywords(str(xmp.get("pdf:Keywords", "")), entry)
@@ -300,7 +336,20 @@ def read_epub_meta(path: Path, rootfile: str | None = None) -> dict:
         raw = {tag: [_dc_text(element) for element in package.elements(tag)]
                for tag in ("title", "creator", "identifier", "publisher", "date", "language", "subject")}
         observed = observe_epub(package)
-        return dict(raw, primary_title=observed["full_title"], authors=observed["author"])
+        return dict(raw, primary_title=observed["full_title"], main_title=observed["title"],
+                    subtitle=observed["subtitle"], authors=observed["author"])
+
+
+def checked_title(entry: dict) -> tuple[str, str] | None:
+    """The approved EPUB title components, or None for a row without them."""
+    if "main_title" not in entry and "subtitle" not in entry:
+        return None
+    main, sub = entry.get("main_title"), entry.get("subtitle")
+    if not isinstance(main, str) or not main.strip() or not isinstance(sub, str):
+        raise ValueError("main_title must be a nonempty string and subtitle a string")
+    if "title" in entry and normalized(entry["title"]) != normalized(f"{main}: {sub}" if sub else main):
+        raise ValueError("synchronize title with main_title and subtitle")
+    return main, sub
 
 
 def observe_epub(package: EpubPackage) -> dict:
@@ -362,12 +411,26 @@ def _update_epub_creators(package: EpubPackage, requested: list[str]) -> None:
 
 
 def _update_epub_metadata(package: EpubPackage, entry: dict) -> None:
-    if value := entry.get("title"):
-        title, subtitle = package.titles()
-        if subtitle is not None and ": " in value:
-            value, subtext = value.split(": ", 1)
-            _set_dc(package, "title", subtitle, subtext)
-        _set_dc(package, "title", title, value)
+    title, subtitle = package.titles()
+    parts = checked_title(entry)
+    if parts is None and (value := entry.get("title")):
+        # Legacy rows carry only the display. Keep matching nodes and split only where unambiguous.
+        current = normalized(_dc_text(title))
+        current = f"{current}: {normalized(_dc_text(subtitle))}" if normalized(_dc_text(subtitle)) else current
+        if normalized(value) != current:
+            if subtitle is not None and value.count(": ") > 1:
+                raise ValueError("ambiguous EPUB title division. Record main_title and subtitle.")
+            parts = tuple(value.split(": ", 1)) if subtitle is not None and ": " in value else (value, None)
+    if parts:
+        main, sub = parts
+        if normalized(_dc_text(title)) != normalized(main):
+            _set_dc(package, "title", title, main)
+        if sub and subtitle is None:
+            raise ValueError("this EPUB has no subtitle element. Put the whole title in main_title.")
+        if sub == "" and normalized(_dc_text(subtitle)):
+            raise ValueError("removing the EPUB subtitle would orphan its title-type refinement")
+        if sub and normalized(_dc_text(subtitle)) != normalized(sub):
+            subtitle.text = sub
     if "authors" in entry or entry.get("author"):
         existing = [normalized(_dc_text(el)) for el in package.authors()]
         if names := epub_authors(entry, existing):

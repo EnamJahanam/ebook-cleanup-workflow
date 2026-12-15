@@ -132,11 +132,11 @@ def test_interrupted_copy_leaves_no_output(tmp_path, monkeypatch):
     source = make_src(tmp_path)
     output = tmp_path / "clean"
 
-    def interrupt(src, dst):
-        dst.write_bytes(b"partial")
+    def interrupt(reader, writer, length=0):
+        writer.write(b"partial")
         raise OSError("interrupted")
 
-    monkeypatch.setattr(publish.shutil, "copyfile", interrupt)
+    monkeypatch.setattr(publish.shutil, "copyfileobj", interrupt)
     assert apply_manifest([entry()], source, output, None)[0].startswith("FAIL")
     assert not (output / entry()["dst"]).exists()
     assert not list(output.rglob(".pdf-cleanup-*"))

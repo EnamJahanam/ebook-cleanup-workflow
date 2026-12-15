@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-from common import announce, isbn13, load_json, save_json, sha256_file
+from common import announce, isbn13, load_json, sha256_file
 from epub_package import NS, EpubPackage
 from metadata import (
-    METADATA_FIELDS, _pdf_document, epub_authors, has_exact_issn_markers, issn_markers, keywords_with_issn,
-    keyword_changes, keyword_tokens, normalized, observe_epub, read_kindle_meta, read_pdf_stores,
-    resolve_ebook_meta, split_creators,
+    METADATA_FIELDS, _pdf_document, checked_authors, checked_title, epub_authors, has_exact_issn_markers,
+    issn_markers, keywords_with_issn, keyword_changes, keyword_tokens, normalized, observe_epub,
+    read_kindle_meta, read_pdf_stores, resolve_ebook_meta, split_creators,
 )
-from preflight import action_for, library_path, require_record_path, validate_batch
+from preflight import action_for, library_path, validate_batch
 
 COPY_OUTCOMES = {"review": "review", "duplicate": "duplicate", "copy_only": "copied"}
 KINDLE_EXTENSIONS = {".azw3", ".mobi"}
@@ -87,7 +87,8 @@ def _pdf_isbns(info, xmp) -> list[str]:
 
 
 def _pdf_observed(info, xmp) -> dict:
-    authors = split_creators(info["author"]) or xmp["author"]
+    # Show XMP creator boundaries as stored; split the Info display only when XMP has none.
+    authors = xmp["author"] or split_creators(info["author"])
     return {
         "title": info["title"] or xmp["title"], "author": authors, "publisher": xmp["publisher"],
         "subject": info["subject"] or xmp["subject"], "keywords": info["keywords"] or xmp["keywords"],
@@ -129,7 +130,12 @@ def _verify_pdf(src, dst, entry, result):
     expected_xmp = _expected_keywords(old_xmp["keywords"], entry)
     for field in ("title", "author", "subject", "keywords"):
         request = entry.get(field)
-        if field == "author" and request:
+        if field == "author" and entry.get("authors"):
+            # Independent readback: the XMP array against the approved array, Info against its string.
+            request = checked_authors(entry)
+            match = normalized(info[field]) == normalized(entry.get("author") or "; ".join(request))
+            xmp_match = [normalized(author) for author in xmp[field]] == [normalized(a) for a in request]
+        elif field == "author" and request:
             expected = [normalized(author) for author in split_creators(request)]
             match = [normalized(author) for author in split_creators(info[field])] == expected
             xmp_match = [normalized(author) for author in xmp[field]] == expected
@@ -255,10 +261,17 @@ def _verify_epub(src, dst, entry, result):
 
     for field in ("title", "author", "publisher", "date", "subject", "isbn"):
         request = entry.get(field)
-        if field == "title" and request:
+        if field == "title" and (parts := checked_title(entry)) is not None:
+            # Each component against its approved value; a shifted boundary fails even with the same display.
+            matches = (after["title"] == normalized(parts[0])
+                       and after["subtitle"] == normalized(parts[1]))
+        elif field == "title" and request and normalized(request) == before["full_title"]:
+            matches = (after["title"], after["subtitle"]) == (before["title"], before["subtitle"])
+        elif field == "title" and request:
             expected = normalized(request)
             if output_titles[1] is not None and ": " in expected:
-                matches = after["full_title"] == expected
+                main, sub = expected.split(": ", 1)
+                matches = (after["title"], after["subtitle"]) == (main, sub)
             else:
                 matches = after["title"] == expected and after["subtitle"] == before["subtitle"]
         elif field == "title":
@@ -410,16 +423,19 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         manifest = load_json(args.manifest)
-        from run_state import load_config, record_destination, run_directory
+        from report_output import json_destination, publish_locked
+        from run_state import load_config, run_directory
         from verification_run import verify_run
 
         directory = run_directory(args.run_dir, args.manifest)
+        target = None
         if directory:
             config = load_config(directory, source=args.source, output=args.output)
             if args.ebook_meta and resolve_ebook_meta(args.ebook_meta) != config.get("ebook_meta"):
                 raise ValueError("Calibre path differs from the approved run")
-            if args.report:
-                record_destination(args.report, directory, config, canonical="verify_report.json")
+            if args.report and args.report.resolve() != directory / "verify_report.json":
+                target = json_destination(args.report, "verify", (args.manifest,), directory=directory,
+                                          config=config)
             rows = verify_run(directory, config, manifest)
         else:
             if not args.source or not args.output:
@@ -427,10 +443,11 @@ def main(argv=None) -> int:
             validate_batch(manifest, args.source, args.output, require_sources=True)
             resolve_ebook_meta(args.ebook_meta)
             if args.report:
-                require_record_path(args.report, args.source, args.output)
+                target = json_destination(args.report, "verify", (args.manifest,),
+                                          roots=(args.source, args.output))
             rows = verify_manifest(manifest, args.source, args.output, args.ebook_meta)
-        if args.report and (not directory or args.report.resolve() != directory / 'verify_report.json'):
-            save_json(rows, args.report)
+        if target:
+            publish_locked(target, json.dumps(rows, indent=2, ensure_ascii=False, allow_nan=False))
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         announce(f"FAIL: {exc}", stream=sys.stderr)
         return 2

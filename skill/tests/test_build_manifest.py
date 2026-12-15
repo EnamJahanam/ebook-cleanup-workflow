@@ -187,3 +187,156 @@ def test_provider_must_agree_with_edition_printed_near_the_isbn():
     record["edition"] = "2nd"
     row, = build_entries([item], lookups={"0486248984": record})
     assert row["isbn"] == "9780486248981"
+
+
+@pytest.mark.parametrize("filename, cover", [
+    ("T3 - October 2016 UK", "CHIP - October 2016 UK"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - October 15, 2016 UK"),
+])
+def test_r07_conflicting_publication(filename, cover):
+    item = inventoried(filename + ".pdf", meta={"title": cover},
+                       first_text=cover, first_text_page=1)
+    row, = build_entries([item])
+    assert row["action"] == "review"
+    assert row["dst"].startswith("_REVIEW/")
+    assert {filename, cover} <= {e.get("value") for e in row["evidence"]}
+
+
+@pytest.mark.parametrize("filename, cover, reason", [
+    ("T3 - October 2016 UK", "CHIP - October 2016 UK", "masthead"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - October 15, 2016 UK", "day"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - 1 October 2017 UK", "year"),
+    ("T3 - October 2016 UK", "T3 - November 2016 UK", "month"),
+    ("RasPi Issue 25 - 2016 UK", "RasPi Issue 26 - 2016 UK", "issue number"),
+])
+def test_r07_reason_names_disputed_field(filename, cover, reason):
+    item = inventoried(filename + ".pdf", meta={"title": cover}, first_text=cover, first_text_page=1)
+    row, = build_entries([item])
+    assert row["action"] == "review" and row["reason"] == f"Conflicting {reason} evidence"
+    assert {"source": "page_text", "kind": "issue_pattern", "value": cover, "page": 1} in row["evidence"]
+    assert {"source": "embedded_title", "kind": "issue_pattern", "value": cover} in row["evidence"]
+
+
+@pytest.mark.parametrize("filename, title, cover, name", [
+    ("T3 Magazine - October 2016 UK", "T3 - October 2016 UK", "", "T3 - October 2016 (UK)"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - 1 October 2016 UK", "",
+     "Computeractive - 1 October 2016 (UK)"),
+    ("Computeractive - October 2016 UK", "", "Computeractive - October 15, 2016 UK",
+     "Computeractive - 15 October 2016 (UK)"),
+    ("scan", "RasPi", "Issue 25", "RasPi - Issue 25"),
+])
+def test_r07_consistent_clues_still_name_the_issue(filename, title, cover, name):
+    item = inventoried(filename + ".pdf", meta={"title": title}, first_text=cover, first_text_page=1)
+    row, = build_entries([item])
+    assert row["action"] == "clean", row["reason"]
+    assert row["dst"] == f"Magazines/{name}.pdf"
+
+
+@pytest.mark.parametrize("filename, cover", [
+    ("T3 - October 2016 UK", "CHIP - October 2016 UK"),
+    ("Computeractive - October 1, 2016 UK", "Computeractive - October 15, 2016 UK"),
+])
+def test_r07_conflicting_issue_keeps_review_copy_and_original(tmp_path, filename, cover):
+    from test_review_regressions import Run, call, read
+    import archive_done, audit_done
+    r = Run(tmp_path, "conflict", file=filename + ".pdf", title=cover, body=cover)
+    assert r.row["action"] == "review" and r.row["dst"].startswith("_REVIEW/")
+    r.publish()
+    call(archive_done, r.man, r.rep)
+    call(audit_done, r.man, r.rep)
+    assert r.dst.read_bytes() == r.orig
+    assert r.src.read_bytes() == r.orig and not r.done.exists()
+    row, = read(r.rep)
+    assert row["ok"] and row["outcome"] == "review" and not row["problems"]
+
+
+def test_r12_isbn_without_candidates_needs_decision():
+    from proposal import prepare_row
+    row = {"src": "scan.pdf", "action": "clean", "isbn": "9780306406157",
+           "evidence": [{"source": "filename", "value": "scan"}]}
+    with pytest.raises(ValueError, match="isbn_reason"):
+        prepare_row(row, {})
+    row["isbn_reason"] = "Title and author match the printed imprint on page 2."
+    prepare_row(row, {})
+
+
+ISBN = "9780306406157"
+SUPPORTED = {"kind": "isbn", "value": ISBN, "status": "supported"}
+
+
+@pytest.mark.parametrize("change, allowed", [
+    ({"evidence": []}, False),
+    ({"evidence": [], "isbn_reason": "   "}, False),
+    ({"evidence": [{"kind": "isbn_lookup", "value": "9780486248981", "status": "supported"}]}, False),
+    ({"evidence": [SUPPORTED, {"kind": "isbn", "status": "contradiction", "reason": "Conflicting edition"}]}, False),
+    ({"evidence": [SUPPORTED]}, True),
+    ({"evidence": [{"source": "rendered_page", "page": 1}],
+      "isbn_reason": "Copyright page in the rendered page 1 shows this ISBN."}, True),
+    ({"isbn": "", "evidence": []}, True),
+])
+def test_r12_isbn_decisions(change, allowed):
+    row = dict({"src": "scan.pdf", "action": "clean", "isbn": ISBN}, **change)
+    if allowed:
+        prepare_row(row, {})
+    else:
+        with pytest.raises(ValueError, match="isbn_reason"):
+            prepare_row(row, {})
+
+
+def old_rule(monkeypatch):
+    # Reproduce the rule that bound approvals made before R12.
+    import proposal
+    original = proposal.isbn_decision_problem
+    monkeypatch.setattr(proposal, "isbn_decision_problem", lambda row, **_: original(row, historical=True))
+    return lambda: monkeypatch.setattr(proposal, "isbn_decision_problem", original)
+
+
+def unsupported_isbn_run(tmp_path, mode):
+    import json
+    from test_review_regressions import Run, read
+    r = Run(tmp_path, "isbn", mode)
+    rows = read(r.man)
+    rows[0].update(action="clean", isbn=ISBN, dst="Books/a.pdf")
+    rows[0].pop("isbn_reason", None)
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    r.dst = r.dst.parent.parent / "Books" / "a.pdf"
+    return r
+
+
+def test_r12_old_approval_cannot_publish_an_unsupported_isbn(tmp_path, monkeypatch):
+    import apply
+    from test_review_regressions import call
+    r = unsupported_isbn_run(tmp_path, "retain")
+    restore = old_rule(monkeypatch)
+    r.approve()
+    restore()
+    code, output = call(apply, r.man, expect=None)
+    assert code != 0 and "isbn_reason" in output and "Start a new run" in output
+    assert not r.dst.exists() and not list((r.run / "events").glob("*.json"))
+
+
+def test_r12_runs_published_under_the_old_rule_still_archive_and_restore(tmp_path, monkeypatch):
+    import recover
+    from test_review_regressions import call
+    r = unsupported_isbn_run(tmp_path, "archive")
+    restore = old_rule(monkeypatch)
+    r.archive()
+    restore()
+    assert call(recover, "status", "--run-dir", r.run, expect=None)[0] == 0
+    assert r.recover("restore", "--src", r.src.name, "--execute")[0] == 0
+    assert r.src.read_bytes() == r.orig
+
+
+def test_r12_reasoned_isbn_still_needs_its_cited_page(tmp_path):
+    import json
+    import preview
+    from render_pages import render_pages
+    from test_review_regressions import Run, call, read
+    r = Run(tmp_path, "cited", "retain")
+    rows = read(r.man)
+    rows[0].update(isbn=ISBN, isbn_reason="Copyright page shows this ISBN.")
+    rows[0]["evidence"].append({"source": "rendered_page", "page": 1})
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    assert call(preview, "--run-dir", r.run, expect=None)[0] != 0
+    render_pages(r.src, [1], r.run / "pages", dpi=50, source_path=r.src.name)
+    r.approve()

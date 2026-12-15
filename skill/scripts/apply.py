@@ -5,11 +5,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from common import announce, load_json, save_text, sha256_file
+from common import announce, load_json, sha256_file
 from metadata import resolve_ebook_meta, write_epub_meta, write_kindle_meta, write_pdf_meta
-from preflight import checked_target, library_path, require_record_path, validate_batch
-from publish import discard_staging, publish_new, staged_copy
-from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, record_destination, recorded_tool, run_directory,
+from preflight import checked_target, library_path, validate_batch
+from publish import discard_recorded_stage, publish_new, staged_copy
+from report_output import log_destination, publish_locked
+from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, recorded_tool, run_directory,
                        run_lock, source_paths, require_current)
 
 
@@ -34,6 +35,11 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
             if exists and not (prior and prior["dst"] == row["dst"] and
                                matches(dst, prior["output_sha256"])):
                 raise ValueError(f"output already exists without matching run evidence: {dst}")
+            if not exists and events and (
+                    (events.get(row["src"], "archive_intent") and not events.get(row["src"], "archived"))
+                    or (events.get(row["src"], "restore_intent") and not events.get(row["src"], "restored"))):
+                raise ValueError(f"an archive or restore of {row['src']} is unresolved. "
+                                 "Run recover.py status and resume it before publishing again.")
             expected = row.get("source_sha256")
             archived = events.get(row["src"], "archived") if events else None
             if archived and done_root and not path.exists() and exists:
@@ -63,7 +69,9 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
             continue
         try:
             if events:
-                discard_staging(dst, events.get(src, "apply_stage"))
+                intent = events.get(src, "publish_intent")
+                discard_recorded_stage(events, src, "apply_stage", dst,
+                                       (row.get("source_sha256"), intent and intent["output_sha256"]))
             if existing:
                 if not events.get(src, "published"):
                     proof = events.get(src, "publish_intent")
@@ -72,11 +80,16 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
                 log.append(f"OK {row['dst']} (already published)")
                 continue
             original_hash = row.get("source_sha256") or sha256_file(source_path)
-            def started(folder):
+            def started(record):
                 if events:
-                    events.add(src, "apply_stage", stage=str(folder))
+                    events.add(src, "apply_stage", **record)
 
-            with staged_copy(source_path, dst, opened=started) as staged:
+            def closed(stage_id):
+                if events:
+                    events.add(src, "apply_stage_closed", stage_id=stage_id)
+
+            with staged_copy(source_path, dst, opened=started, closed=closed) as stage:
+                staged = stage.path
                 if sha256_file(staged) != original_hash:
                     raise ValueError("source changed during copy")
                 if row["action"] == "clean":
@@ -86,6 +99,8 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
                         write_epub_meta(staged, row)
                     elif not write_kindle_meta(staged, row, tool):
                         raise ValueError("Kindle metadata tool went away")
+                    # Tagging may replace the staged file. Register the final one.
+                    stage.register()
                 result = verify_file(source_path, staged, row, tool)
                 if not result["ok"]:
                     raise ValueError("; ".join(result["problems"]))
@@ -123,6 +138,14 @@ def apply_run(directory, config, manifest, ebook_meta=None, dry_run=False):
     tool = recorded_tool(config, ebook_meta)
     with run_lock(directory):
         events = Events(directory, config["run_id"], digest)
+        if config["schema_version"] >= 2:
+            # An approval made under the earlier ISBN rule may not publish an unsupported ISBN.
+            from proposal import isbn_decision_problem
+            for row in payload["entries"]:
+                if not events.get(row["src"], "published") and isbn_decision_problem(row):
+                    raise ValueError(f"{row['src']}: ISBN {row['isbn']} has no supporting evidence or "
+                                     "isbn_reason. Nothing was published. Start a new run whose manifest "
+                                     "records isbn_reason or leaves isbn blank, then preview and approve it.")
         if not any(events.get(row["src"], "published") for row in payload["entries"]):
             from preview import visual_evidence
             if visual_evidence(directory, payload["entries"]) != payload["visual_evidence"]:
@@ -159,20 +182,23 @@ def main(argv=None) -> int:
     try:
         directory = run_directory(args.run_dir, args.manifest)
         rows = load_json(args.manifest)
+        target = None
         if directory:
             config = load_config(directory, source=args.source, output=args.output)
             if args.log:
-                record_destination(args.log, directory, config)
+                target = log_destination(args.log, "apply", (args.manifest,), directory=directory,
+                                         config=config)
             log = apply_run(directory, config, rows, args.ebook_meta, args.dry_run)
         else:
             if not args.dry_run or not args.source or not args.output:
                 raise ValueError("mutating apply requires an approved --run-dir. See preview.py --help.")
             if args.log:
-                require_record_path(args.log, args.source, args.output)
+                target = log_destination(args.log, "apply", (args.manifest,),
+                                         roots=(args.source, args.output))
             log = apply_manifest(rows, args.source, args.output, args.ebook_meta, True)
         message = "\n".join(log) if log else "No ebooks to apply"
-        if args.log:
-            save_text(message, args.log)
+        if target:
+            publish_locked(target, message)
         announce(message)
         return 1 if any(line.startswith(("FAIL", "HELD")) for line in log) else 0
     except (OSError, ValueError, RuntimeError, KeyError) as exc:

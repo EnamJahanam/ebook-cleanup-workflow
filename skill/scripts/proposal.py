@@ -2,19 +2,50 @@
 from pathlib import Path
 
 from common import isbn13
-from metadata import checked_authors, epub_authors
+from metadata import checked_authors, checked_title, epub_authors, pdf_authors
 
 
-def prepare_row(row, item):
+ISBN_DECISION = "record isbn_reason for the manual ISBN decision or leave isbn blank"
+
+
+def isbn_decision_problem(row, *, historical=False) -> str | None:
+    """Why the row's ISBN needs a recorded decision, or None.
+
+    An ISBN needs one uniquely supported, uncontradicted candidate or a nonblank isbn_reason.
+    historical reproduces the rule that bound earlier approvals, which checked only rows with candidates."""
+    if not row.get("isbn"):
+        return None
+    evidence = row.get("evidence") or []
+    candidates = [e for e in evidence if isinstance(e, dict) and e.get("kind") in ("isbn", "isbn_lookup")]
+    if historical and not candidates:
+        return None
+    supported = {isbn13(e.get("value")) for e in candidates if e.get("status") == "supported"}
+    conflict = any(e.get("status") == "contradiction" for e in candidates)
+    reason = row.get("isbn_reason")
+    if (conflict or supported != {isbn13(row["isbn"])}) and not (isinstance(reason, str) and reason.strip()):
+        return ISBN_DECISION
+    return None
+
+
+def prepare_row(row, item, *, historical=False):
     ext = Path(row["src"]).suffix.lower()
     if "keyword_mode" in row and (ext != ".pdf" or row["keyword_mode"] not in ("merge", "replace")):
         raise ValueError("keyword_mode must be merge or replace on a PDF")
     if ext == ".pdf" and (row.get("keywords") or row.get("issn")):
         row.setdefault("keyword_mode", "merge")
-    if "authors" in row:
+    if "main_title" in row or "subtitle" in row:
         if ext != ".epub":
-            raise ValueError("authors is for EPUB only")
+            raise ValueError("main_title and subtitle are for EPUB only")
+        checked_title(row)
+    if "authors" in row:
+        if ext not in (".epub", ".pdf"):
+            raise ValueError("authors is for EPUB and PDF only")
         row["author"] = "; ".join(checked_authors(row))
+    elif ext == ".pdf" and row.get("author"):
+        # Only an inventory that recorded XMP creators can add structure, so older
+        # approved payloads replay unchanged. Edited displays keep the legacy split.
+        if (names := pdf_authors(row, item.get("meta") or {})) is not None:
+            row.update(authors=names, author="; ".join(names))
     elif ext == ".epub" and row.get("author"):
         meta = item.get("epub_meta") or {}
         existing = meta.get("authors", meta.get("creator") or [])
@@ -22,13 +53,5 @@ def prepare_row(row, item):
         if row["author"] != "; ".join(existing) and any(c in row["author"] for c in ";&"):
             row["author_warning"] = "Legacy separators interpreted as separate names. Check authors before approval."
         row.update(authors=names, author="; ".join(names))
-    if row.get("isbn"):
-        evidence = row.get("evidence") or []
-        candidates = [e for e in evidence if isinstance(e, dict) and e.get("kind") in ("isbn", "isbn_lookup")]
-        if candidates:
-            supported = {isbn13(e.get("value")) for e in candidates if e.get("status") == "supported"}
-            conflict = any(e.get("status") == "contradiction" for e in candidates)
-            reason = row.get("isbn_reason")
-            if (conflict or supported != {isbn13(row["isbn"])}) and not (
-                    isinstance(reason, str) and reason.strip()):
-                raise ValueError("record isbn_reason for the manual ISBN decision or leave isbn blank")
+    if problem := isbn_decision_problem(row, historical=historical):
+        raise ValueError(problem)

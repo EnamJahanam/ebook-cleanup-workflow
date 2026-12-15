@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from common import iter_ebooks, load_json, save_json, sha256_file
-from preflight import require_record_path, resolved_roots, validate_batch
+from preflight import resolved_roots, validate_batch
 from publish import publish_new
 
 SCHEMA_VERSION = 2
@@ -72,7 +72,8 @@ def load_config(directory, **overrides):
     return config
 
 
-def prepare(directory, config, manifest, *, require_sources=True, check_writable=True):
+def prepare(directory, config, manifest, *, require_sources=True, check_writable=True, historical=False):
+    # historical only rebuilds a payload an approval digest already binds; new decisions use the strict rules.
     rows = validate_batch(manifest, config["source"], config["output"],
                           require_sources=require_sources, done_root=config["done"],
                           check_writable=check_writable)
@@ -91,7 +92,7 @@ def prepare(directory, config, manifest, *, require_sources=True, check_writable
         row["source_sha256"] = observed
         if config["schema_version"] >= 2:
             from proposal import prepare_row
-            prepare_row(row, items[row["src"]])
+            prepare_row(row, items[row["src"]], historical=historical)
         if row["action"] == "clean" and Path(row["src"]).suffix.lower() in {".mobi", ".azw3"}:
             if config.get("ebook_meta") is None:
                 row.update(action="copy_only", reason="Calibre unavailable at inventory")
@@ -100,7 +101,8 @@ def prepare(directory, config, manifest, *, require_sources=True, check_writable
 
 def approved_plan(directory, config, manifest):
     approval = load_json(directory / "approved.json")
-    payload = prepare(directory, config, manifest, require_sources=False, check_writable=False)
+    payload = prepare(directory, config, manifest, require_sources=False, check_writable=False,
+                      historical=True)
     if config["schema_version"] >= 2:
         payload["visual_evidence"] = approval["payload"]["visual_evidence"]
         from render_pages import validate_descriptors
@@ -131,18 +133,6 @@ def claim_output(output, run_id, digest):
     if marker.is_symlink() or load_json(marker) != expected:
         raise ValueError("output directory is owned by a different cleanup")
 
-
-
-def record_destination(path, directory, config, *, canonical=None):
-    destination = require_record_path(path, config["source"], config["output"], config["done"])
-    if canonical and destination == directory / canonical:
-        return destination
-    if directory in destination.parents and not (
-        destination.parent == directory / "reports" or
-        destination.parent == directory and destination.suffix.lower() == ".log"
-    ):
-        raise ValueError(f"path is reserved for run evidence: {destination}")
-    return destination
 
 
 def recorded_tool(config, explicit=None):
@@ -210,6 +200,9 @@ class Events:
         self.sequence = 0
         self.attempts = {}
         self.snapshots = {}
+        # Ordered indexes kept apart from the hashed event dictionaries.
+        self.publications = {}  # src -> [(sequence, published event), ...]
+        self.attempt_sequence = {}  # attempt_id -> sequence of verification_completed
         if self.directory.is_symlink() or self.directory.resolve() != self.directory.absolute():
             raise ValueError("linked event directory")
         for path in sorted(self.directory.glob("*.json")):
@@ -228,6 +221,9 @@ class Events:
             if src or not re.fullmatch("[0-9a-f]{32}", attempt) or attempt in self.attempts:
                 raise ValueError("invalid or reused verification attempt")
             self.attempts[attempt] = event
+            self.attempt_sequence[attempt] = self.sequence
+        if op == "published":
+            self.publications.setdefault(src, []).append((self.sequence, event))
         if op in {"archive_intent", "archived"} and "attempt_id" in event:
             proof = self.attempts.get(event["attempt_id"])
             if not proof or proof["verification_sha256"] != event.get("verification_sha256"):
@@ -243,6 +239,12 @@ class Events:
 
     def get(self, source, operation):
         return self.records.get((source, operation))
+
+    def publication(self, source, *, at=None, before=None):
+        """Return (sequence, event) for the publication at a sequence, or the last one before it."""
+        found = [(seq, event) for seq, event in self.publications.get(source, ())
+                 if (at is None or seq == at) and (before is None or seq < before)]
+        return found[-1] if found else (None, None)
 
     def add(self, source, operation, **data):
         event = dict(data, run_id=self.run_id, plan_sha256=self.digest, src=source,

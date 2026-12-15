@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -12,7 +13,8 @@ from verification_history import current_attempt, archive_proof
 from run_state import require_current
 from common import FORMATS, announce, iter_ebooks, load_json, save_json
 from preflight import library_path
-from run_state import Events, approved_plan, load_config, matches, record_destination, run_directory, run_lock, source_paths
+from report_output import json_destination, publish_locked
+from run_state import Events, approved_plan, load_config, matches, run_directory, run_lock, source_paths
 from verification_run import output_matches, report_index
 
 
@@ -158,13 +160,15 @@ def main(argv=None):
         if not directory:
             raise ValueError("audit requires approved run evidence")
         config = load_config(directory, source=args.source, done=args.done, output=args.output)
-        if args.report:
-            record_destination(args.report, directory, config, canonical="audit.json")
+        target = None
+        if args.report and args.report.resolve() != directory / "audit.json":
+            target = json_destination(args.report, "audit_done", (args.manifest, args.verify_report),
+                                      directory=directory, config=config)
         if args.verify_report.resolve() != directory / "verify_report.json":
             raise ValueError("use the run's verify_report.json")
         result = audit_run(directory, config, load_json(args.manifest), load_json(args.verify_report))
-        if args.report and args.report.resolve() != directory / "audit.json":
-            save_json(result, args.report)
+        if target:
+            publish_locked(target, json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
         for key, value in result.items():
             if isinstance(value, list) and value and key not in {"problems", "orphan_done"}:
                 announce(f"{key}: {', '.join(value)}")
