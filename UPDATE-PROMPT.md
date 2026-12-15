@@ -5,8 +5,8 @@ Paste this into an AI or terminal assistant on the device with the existing
 
 ---
 
-Update my `pdf-cleanup` skill from the private GitHub repository
-`EnamJahanam/pdf-cleanup-workflow`. Preserve my run history and local files.
+Update my `pdf-cleanup` skill from the GitHub repository
+`EnamJahanam/ebook-cleanup-workflow`. Preserve my run history and local files.
 
 1. Check `git --version`, `gh auth status`, `python --version` (3.10–3.14), and `opencode --version`. Find the installed skill, agent directory, previous release revision, its Python environment, and existing external run history. Check whether OpenCode discovers a copied installation or a checkout referenced by `skills` in its configuration.
    Use the same OpenCode executable for installation and verification. If it is named `opencode2`, pass `--opencode opencode2` to the installer and discovery commands.
