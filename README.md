@@ -2,7 +2,7 @@
 
 Plan, rename, and tag a folder of PDF, EPUB, MOBI, and AZW3 ebooks. The skill writes changes to copies and checks the results before reporting them. The user approves the proposed actions and chooses whether to retain originals or archive independently verified clean entries.
 
-Use the [setup prompt](SETUP-PROMPT.md) on a new device and the [update prompt](UPDATE-PROMPT.md) for an existing OpenCode installation. The [skill playbook](skill/SKILL.md) describes a run from inventory to audit. Choose an external data directory for run records, rendered pages and reports.
+Use the [setup prompt](SETUP-PROMPT.md) on a new device and the [update prompt](UPDATE-PROMPT.md) for an existing OpenCode installation. Use the [migration prompt](MIGRATION-PROMPT.md) once for an installation that came from the old `EnamJahanam/pdf-cleanup-workflow` repository. The [skill playbook](skill/SKILL.md) describes a run from inventory to audit. Choose an external data directory for run records, rendered pages and reports.
 
 ## Test and package
 

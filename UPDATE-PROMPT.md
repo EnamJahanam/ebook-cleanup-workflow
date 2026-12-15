@@ -1,7 +1,9 @@
 # Update prompt
 
 Paste this into an AI or terminal assistant on the device with the existing
-`pdf-cleanup` installation.
+`pdf-cleanup` installation. If that installation came from the old
+`EnamJahanam/pdf-cleanup-workflow` repository, use the
+[migration prompt](MIGRATION-PROMPT.md) once instead.
 
 ---
 
