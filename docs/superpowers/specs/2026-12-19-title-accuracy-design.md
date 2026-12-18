@@ -17,6 +17,7 @@ Today the title depends on one AI reading the pages well and on a person noticin
 - A magazine's name comes from issue clues in the file name, the embedded title and the first 400 characters of one page (`build_entries` in `build_manifest.py`). Two clues that disagree send the file to review. A name that only the file name states is accepted with nothing in the magazine confirming it.
 - Rendered pages cited in a row's evidence are already bound to the approval by source fingerprint, render settings and image fingerprint (`visual_evidence` in `preview.py`, `validate_descriptors` in `render_pages.py`).
 - `render_pages.py` already tells a page with a usable text layer from one without (`MIN_TEXT`, `text_badness`).
+- The tool has no notion of a comic: no type, no folder, no naming rule. A comic saved as a PDF is drafted as a book or a magazine, whichever its clues resemble. CBZ and CBR files are not opened at all (`FORMATS` in `common.py` lists PDF, EPUB, MOBI and AZW3).
 - The identifier scan (`scan_pdf` in `scan_ids.py`) reads the first 40 pages only. An ISBN printed on the back cover of a longer book is never seen.
 
 ## Goals
@@ -26,9 +27,11 @@ Today the title depends on one AI reading the pages well and on a person noticin
 3. Scanned books, which have no text for code to read, are covered by a separate AI reading of the page pictures.
 4. The preview page shows the page pictures and the check result next to each proposal, so a person can confirm a title at a glance.
 5. Books without an ISBN can be looked up in the catalogues by title and author.
+6. A comic saved as a PDF has its own type, folder, naming rule and check.
 
 ## Non-goals
 
+- CBZ and CBR comic files. The library has them, and they need their own project after this one: see "Follow-up project" at the end.
 - Kindle files (MOBI, AZW3). The tool does not read their text today. This includes `copy_only` rows, which are renamed without any check.
 - OCR programs. The AI's vision reads scanned pages.
 - New report content. The check result lives in the preview and in the approved plan. The cleanup report and audit trail are not changed.
@@ -59,7 +62,7 @@ Today the title depends on one AI reading the pages well and on a person noticin
 
 ### 1. The title check
 
-Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB. A row with `type: magazine` gets the magazine check below. Every other row, including one with no `type` or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`.
+Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB. A row with `type: magazine` gets the magazine check below, and a row with `type: comic` gets the comic check. Every other row, including one with no `type` or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`.
 
 **Book text.**
 - PDF: the text layer of each of the first 10 pages and the last 3 pages, page by page. The back cover and the pages just before it often carry the title, the author and the imprint.
@@ -97,6 +100,30 @@ A magazine has no title page and no author. Its proposed title is an issue name 
 The results, the `title_reason` rule and the place the result is kept are the same as for a book. A masthead is usually artwork, so the usual proof for it will be an AI reading of the cover, labelled as such. The contents or imprint page normally prints the date and issue number as real text.
 
 The existing clue rules are not changed. A magazine whose clues disagree still goes to review before this check is reached.
+
+### 1c. Comics saved as PDF
+
+A new `type: comic`, kept in a `Comics/` folder. The proposing AI sets it from the cover. The first draft is not taught to recognise comics.
+
+**Naming.** In the same style as magazines:
+
+- A single issue: `Comics/Series - Issue 012 (2016).pdf`. The issue number is padded to three digits so a series sorts in order.
+- A collected volume: `Comics/Series - Volume 03 (2016).pdf`. The volume number is padded to two digits.
+- A one-off with no number: `Comics/Series (2016).pdf`.
+- The year is included when it is evidenced, and left out otherwise.
+
+The proposed title is the same text as the file name, without folder and extension. The author field stays empty unless creators are evidenced on the pages. Subject and keywords follow the magazine pattern, with the series name as the keyword.
+
+**The check.** The parts are taken from the proposed title, so the name and the check cannot drift apart. Each is checked against the first 10 and last 3 pages plus AI page readings.
+
+- Series name: found when its words appear as one unbroken run on a single page.
+- Issue or volume number: found when it appears in a pattern such as `#12`, `No. 12`, `Issue 12`, `Vol. 3` or `Volume 3`, or stands alone as a whole number on a page where the series name is also found. Covers often print only the bare number. Leading zeros do not matter.
+- Year: found when it appears on a page. The small print with the publisher and date is usually on the first or the last page.
+- File name: `matches` when it contains the words of the proposed title as one unbroken run.
+
+The results, the `title_reason` rule and the place the result is kept are the same as for a book.
+
+A comic's pages are pictures, so code will rarely find anything in a text layer. In practice the proof for a comic is an AI reading of the cover and the small print, labelled as an AI reading, with the cover picture beside it in the preview.
 
 ### 2. Scanned books
 
@@ -157,6 +184,8 @@ Side effect, stated plainly: back pages often advertise other books. A second IS
 - The ISBN scan also reads the last 3 PDF pages, and the rule for several ISBNs in one book stays as it is.
 - Every clean PDF or EPUB row is checked: as a magazine when labelled one, otherwise as a book. The preview shows the label.
 - A magazine's country or region is not checked by code.
+- Comic names follow the three forms shown, with padded numbers, and the first draft does not detect comics.
+- CBZ and CBR are a separate project after this one.
 - The output file name must agree with the checked title and one author, or the row needs a written reason.
 - An AI page reading counts on any cited page and is always labelled as an AI reading.
 - The reader subagent can see the source file name in the picture path. It is told to ignore it.
@@ -175,3 +204,11 @@ Side effect, stated plainly: back pages often advertise other books. A second IS
 - The batch render's flag names, and its DPI.
 - The provider query formats, checked against the current Open Library and Google Books documentation.
 - Test layout, following the existing `skill/tests` files, test first.
+
+## Follow-up project: CBZ and CBR comics
+
+Not part of this change. To be designed on its own once this one has landed, because it builds on the comic type and check above.
+
+- A CBZ is a zip of page images and a CBR is a RAR of them. The tool must learn to inventory them, show their pages, and verify a copy page by page.
+- Their metadata lives in a `ComicInfo.xml` file inside the archive, not in PDF or EPUB fields.
+- RAR is the open question. Reading one needs an extra program or library on every device, and free tools cannot write one. The design will have to choose between copying CBR files unchanged and converting them.
