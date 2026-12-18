@@ -16,6 +16,7 @@ Today the title depends on one AI reading the pages well and on a person noticin
 - The catalogue lookup (`lookup_isbn.py`) needs an ISBN.
 - Rendered pages cited in a row's evidence are already bound to the approval by source fingerprint, render settings and image fingerprint (`visual_evidence` in `preview.py`, `validate_descriptors` in `render_pages.py`).
 - `render_pages.py` already tells a page with a usable text layer from one without (`MIN_TEXT`, `text_badness`).
+- The identifier scan (`scan_pdf` in `scan_ids.py`) reads the first 40 pages only. An ISBN printed on the back cover of a longer book is never seen.
 
 ## Goals
 
@@ -61,8 +62,9 @@ Today the title depends on one AI reading the pages well and on a person noticin
 Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB, unless its `type` is `magazine`. A row with no `type`, or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`: labelling a book as a magazine is then a visible decision, not a quiet way around the check.
 
 **Book text.**
-- PDF: the text layer of each of the first 10 pages, page by page.
-- EPUB: the visible text of each of the first 5 spine documents, document by document. Position 1 is the first spine document.
+- PDF: the text layer of each of the first 10 pages and the last 3 pages, page by page. The back cover and the pages just before it often carry the title, the author and the imprint.
+- EPUB: the visible text of each of the first 5 and the last 3 spine documents, document by document. Position 1 is the first spine document.
+- A short book is read once: pages that fall in both ranges are not read twice.
 - Plus the AI page readings described in part 2.
 
 **Matching.** Both sides are normalized with the existing `text_key` (case, punctuation and spacing ignored, line breaks become spaces).
@@ -125,13 +127,20 @@ The preview shows it. It never blocks and never fills in a title, author or ISBN
 
 This sends a book's title and author to those two services, where the ISBN lookup sends only the ISBN. It runs only when the command is run for that book. The skill instructions say this.
 
-### 5. Instructions
+### 5. Identifiers at the back
 
-`SKILL.md`, `references/conventions.md` and the agent files are updated to describe the check, `title_reason`, the reader subagent, the picture rule, the batch render and the title search. `install_agents.py`, `tools/package_skill.py` and discovery checking learn the third agent. An existing installation gets it through the normal update.
+`scan_ids.py` also reads the last 3 pages of each PDF, so a back cover ISBN or ISSN becomes a candidate with its page number. The existing context rules still apply: one printed among adverts or "also by" lists stays marked as such.
+
+Side effect, stated plainly: back pages often advertise other books. A second ISBN found there makes the existing "multiple printed identifiers" rule send the book to review. That costs a look, and never makes a result less accurate. That rule is not changed here.
+
+### 6. Instructions
+
+`SKILL.md`, `references/conventions.md` and the agent files are updated to tell the AI to look at the back cover and the last pages when the front pages do not settle a book, and to describe the check, `title_reason`, the reader subagent, the picture rule, the batch render and the title search. `install_agents.py`, `tools/package_skill.py` and discovery checking learn the third agent. An existing installation gets it through the normal update.
 
 ## My calls, for you to check
 
-- The check looks at the first 10 PDF pages and the first 5 EPUB spine documents.
+- The check looks at the first 10 and last 3 PDF pages, and the first 5 and last 3 EPUB spine documents.
+- The ISBN scan also reads the last 3 PDF pages, and the rule for several ISBNs in one book stays as it is.
 - Every clean PDF or EPUB row is checked unless it is labelled a magazine, and the preview shows the label.
 - The output file name must agree with the checked title and one author, or the row needs a written reason.
 - An AI page reading counts on any cited page and is always labelled as an AI reading.
@@ -140,7 +149,7 @@ This sends a book's title and author to those two services, where the ISBN looku
 - An author name matches on its words in any order, and single letters are ignored.
 - Old approved runs keep working unchanged, where the ISBN rule chose to refuse them. Refusing here would block every old run, because none has title proof.
 - The first draft (`build_manifest.py`) is left as it is. The preview rule catches what it proposes.
-- The batch render of page 1 is included.
+- The batch render of page 1 is included. It does not render back pages: the AI renders those for a book when it needs them.
 - The title search informs only.
 
 ## Left to the builder
