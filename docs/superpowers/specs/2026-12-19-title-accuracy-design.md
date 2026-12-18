@@ -14,13 +14,14 @@ Today the title depends on one AI reading the pages well and on a person noticin
 - `inventory.py` keeps the text of only one page: the first of the first three pages that has text (`read_pdf_meta` in `metadata.py`).
 - The preview page lists rendered pages as text links (`html_preview` in `preview.py`). Nothing requires a row to have a rendered page.
 - The catalogue lookup (`lookup_isbn.py`) needs an ISBN.
+- A magazine's name comes from issue clues in the file name, the embedded title and the first 400 characters of one page (`build_entries` in `build_manifest.py`). Two clues that disagree send the file to review. A name that only the file name states is accepted with nothing in the magazine confirming it.
 - Rendered pages cited in a row's evidence are already bound to the approval by source fingerprint, render settings and image fingerprint (`visual_evidence` in `preview.py`, `validate_descriptors` in `render_pages.py`).
 - `render_pages.py` already tells a page with a usable text layer from one without (`MIN_TEXT`, `text_badness`).
 - The identifier scan (`scan_pdf` in `scan_ids.py`) reads the first 40 pages only. An ISBN printed on the back cover of a longer book is never seen.
 
 ## Goals
 
-1. Code checks the proposed title, subtitle and each author of a book against the book's own text.
+1. Code checks the proposed title, subtitle and each author of a book against the book's own text, and each part of a magazine's issue name against the magazine.
 2. A title or author that is not found cannot be cleaned without a written reason. Same shape as the ISBN rule.
 3. Scanned books, which have no text for code to read, are covered by a separate AI reading of the page pictures.
 4. The preview page shows the page pictures and the check result next to each proposal, so a person can confirm a title at a glance.
@@ -28,7 +29,6 @@ Today the title depends on one AI reading the pages well and on a person noticin
 
 ## Non-goals
 
-- Magazines. Their names are built from issue clues, and the existing conflict rules stay as they are. The text check does not run on `type: magazine` rows.
 - Kindle files (MOBI, AZW3). The tool does not read their text today. This includes `copy_only` rows, which are renamed without any check.
 - OCR programs. The AI's vision reads scanned pages.
 - New report content. The check result lives in the preview and in the approved plan. The cleanup report and audit trail are not changed.
@@ -59,7 +59,7 @@ Today the title depends on one AI reading the pages well and on a person noticin
 
 ### 1. The title check
 
-Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB, unless its `type` is `magazine`. A row with no `type`, or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`: labelling a book as a magazine is then a visible decision, not a quiet way around the check.
+Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB. A row with `type: magazine` gets the magazine check below. Every other row, including one with no `type` or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`.
 
 **Book text.**
 - PDF: the text layer of each of the first 10 pages and the last 3 pages, page by page. The back cover and the pages just before it often carry the title, the author and the imprint.
@@ -83,6 +83,20 @@ Runs in `preview.py` for every row with `action: clean` whose source is a PDF or
 **Older runs.** A plan approved before this change has no such list. It still rebuilds to its digest and can be applied, verified, archived, resumed and restored exactly as before. The rule binds every new preview.
 
 **Known ceiling.** A very short title such as `It` or `Emma` can be found by accident in almost any book. The check proves the words are printed in the first pages, not that they are the title. The picture in the preview is the guard for that.
+
+### 1b. The magazine check
+
+A magazine has no title page and no author. Its proposed title is an issue name such as `T3 - October 2016 (UK)`. The existing parser (`issue_fields` in `build_manifest.py`) splits that name into parts, and each part the name states is checked against the same text as a book: the first 10 and last 3 pages, plus AI page readings.
+
+- Magazine name (masthead): found when its words appear as one unbroken run on a single page.
+- Date: found when the year and, where the name states them, the month and the day appear on one page. A month matches by its full name or its first three letters.
+- Issue number: found when the number appears on a page in an issue pattern, such as `Issue 25` or `No. 25`, by the existing `ISSUE` rule.
+- Country or region: not checked by code. It is rarely printed in a way code can trust. It stays a decision the person confirms from the cover picture.
+- File name: `matches` when it contains the words of the proposed title as one unbroken run.
+
+The results, the `title_reason` rule and the place the result is kept are the same as for a book. A masthead is usually artwork, so the usual proof for it will be an AI reading of the cover, labelled as such. The contents or imprint page normally prints the date and issue number as real text.
+
+The existing clue rules are not changed. A magazine whose clues disagree still goes to review before this check is reached.
 
 ### 2. Scanned books
 
@@ -141,7 +155,8 @@ Side effect, stated plainly: back pages often advertise other books. A second IS
 
 - The check looks at the first 10 and last 3 PDF pages, and the first 5 and last 3 EPUB spine documents.
 - The ISBN scan also reads the last 3 PDF pages, and the rule for several ISBNs in one book stays as it is.
-- Every clean PDF or EPUB row is checked unless it is labelled a magazine, and the preview shows the label.
+- Every clean PDF or EPUB row is checked: as a magazine when labelled one, otherwise as a book. The preview shows the label.
+- A magazine's country or region is not checked by code.
 - The output file name must agree with the checked title and one author, or the row needs a written reason.
 - An AI page reading counts on any cited page and is always labelled as an AI reading.
 - The reader subagent can see the source file name in the picture path. It is told to ignore it.
