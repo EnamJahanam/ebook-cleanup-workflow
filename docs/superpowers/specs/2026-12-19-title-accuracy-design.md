@@ -1,0 +1,153 @@
+# Title accuracy checks: design
+
+Date: 2026-12-19. Status: waiting for approval.
+
+## Intent
+
+A wrong title or author on a cleaned book is the worst quiet failure this skill can have. The file is renamed, retagged, verified and reported as correct, and nobody notices.
+
+Today the title depends on one AI reading the pages well and on a person noticing a mistake in the preview. The tool has strict proof rules for an ISBN and none for a title. This change gives the title the same treatment: the tool itself must find the proposed title and author in the book, or a written reason must be recorded, and the person approving sees the page next to the proposal.
+
+## What is true today
+
+- A `clean` book row needs no title evidence. The first draft (`build_manifest.py`) proposes `clean` when the embedded metadata has a title and an author, without comparing either with any page.
+- `inventory.py` keeps the text of only one page: the first of the first three pages that has text (`read_pdf_meta` in `metadata.py`).
+- The preview page lists rendered pages as text links (`html_preview` in `preview.py`). Nothing requires a row to have a rendered page.
+- The catalogue lookup (`lookup_isbn.py`) needs an ISBN.
+- Rendered pages cited in a row's evidence are already bound to the approval by source fingerprint, render settings and image fingerprint (`visual_evidence` in `preview.py`, `validate_descriptors` in `render_pages.py`).
+- `render_pages.py` already tells a page with a usable text layer from one without (`MIN_TEXT`, `text_badness`).
+
+## Goals
+
+1. Code checks the proposed title, subtitle and each author of a book against the book's own text.
+2. A title or author that is not found cannot be cleaned without a written reason. Same shape as the ISBN rule.
+3. Scanned books, which have no text for code to read, are covered by a separate AI reading of the page pictures.
+4. The preview page shows the page pictures and the check result next to each proposal, so a person can confirm a title at a glance.
+5. Books without an ISBN can be looked up in the catalogues by title and author.
+
+## Non-goals
+
+- Magazines. Their names are built from issue clues, and the existing conflict rules stay as they are. The text check does not run on `type: magazine` rows.
+- Kindle files (MOBI, AZW3). The tool does not read their text today. This includes `copy_only` rows, which are renamed without any check.
+- OCR programs. The AI's vision reads scanned pages.
+- New report content. The check result lives in the preview and in the approved plan. The cleanup report and audit trail are not changed.
+- Checking publisher, date or subject against the book.
+
+## Anti-goals
+
+- A check that blocks so often that people write "ok" as the reason for every book. A found result must be easy to reach for a correctly titled book.
+- A check that the same AI can satisfy by writing its own guess twice without anyone seeing it. Where the proof comes from an AI reading, the preview must say so.
+- Breaking a run that was approved before this change.
+
+## Constraints
+
+- Python 3.10 to 3.14, Windows and Linux, no new dependency. PyMuPDF, lxml and the standard library cover everything here.
+- An existing approval must still rebuild to the same digest (`approved_plan` in `run_state.py` rebuilds the payload and compares it with `approved.json`).
+- The preview page must stay reproducible from `preview.json`, because approval compares the page on disk with a fresh render of it (`require_displayed_page`).
+- No personal paths or names in anything committed. The repository is public.
+
+## Approaches considered
+
+**A. Code check against the book's text, AI vision for scans, pictures in the preview, catalogue search (chosen).** Code reads the text layer where one exists, which is proof no AI can bend. Where there is no text layer, a separate AI reading stands in for it and the preview says so. No new dependency. The weak spot is scanned books: the proof there is an AI reading checked against an AI proposal, with the person's eye on the picture as the last guard.
+
+**B. An OCR program for scanned pages.** PyMuPDF can call Tesseract (`Page.get_textpage_ocr`). The check would be fully mechanical for scans too. It needs Tesseract and its language data installed and found on every device, and OCR of decorative title pages is often poor. Not chosen: the project owner decided the AI's vision should read scanned pages.
+
+**C. A second AI reads every book and code compares the two readings.** Not chosen for text books: it doubles the AI cost per book, and code reading the real text is stronger proof than a second AI. The idea is kept for scanned books only, as part of A.
+
+## Design
+
+### 1. The title check
+
+Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB, unless its `type` is `magazine`. A row with no `type`, or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`: labelling a book as a magazine is then a visible decision, not a quiet way around the check.
+
+**Book text.**
+- PDF: the text layer of each of the first 10 pages, page by page.
+- EPUB: the visible text of each of the first 5 spine documents, document by document. Position 1 is the first spine document.
+- Plus the AI page readings described in part 2.
+
+**Matching.** Both sides are normalized with the existing `text_key` (case, punctuation and spacing ignored, line breaks become spaces).
+- Title: found when the words of the main title appear as one unbroken run of words in the text of a single page.
+- Subtitle: checked the same way, on its own, when the row has one. An EPUB row uses its `main_title` and `subtitle`. A PDF row is split at the first colon followed by a space; with no such colon the whole title is the main title.
+- Authors: each name in `authors` (or the legacy split of `author`) is checked on its own. A name is found when every word of it longer than one character appears in the text of a single page, in any order. So `SMITH, John` matches `John Smith`, and `J. R. R. Tolkien` needs only `tolkien`.
+- An empty author or an empty subtitle has nothing to check.
+- File name: the output file name (`dst`, without folder and extension) is what the person sees in the library, and today nothing ties it to the title field. It is found when it contains the words of the main title as one unbroken run and every word, longer than one character, of at least one author. With no author, the title alone is enough. Characters replaced for portability do not matter, because `text_key` ignores punctuation.
+
+**Result.** For title, subtitle and each author: `found in book text` with the page, `found in AI page reading` with the page, or `not found`. Book text wins when both would match. For the file name: `matches title and author` or `differs`.
+
+**Rule.** If any checked field is `not found`, or the file name `differs`, the row needs a nonblank `title_reason`. Without one, preview reports a conflict naming the row and the fields, and the plan cannot be approved. `title_reason` is a new optional manifest field, shown in the preview beside the result.
+
+**Where the result is kept.** In the approved plan, as a new top-level list beside `visual_evidence`, so the digest binds it. Apply and the later steps do not run the check again: they trust the approved plan, as they do for every other decision.
+
+**Older runs.** A plan approved before this change has no such list. It still rebuilds to its digest and can be applied, verified, archived, resumed and restored exactly as before. The rule binds every new preview.
+
+**Known ceiling.** A very short title such as `It` or `Emma` can be found by accident in almost any book. The check proves the words are printed in the first pages, not that they are the title. The picture in the preview is the guard for that.
+
+### 2. Scanned books
+
+**A third bundled subagent, `pdf-reader`.** It is given page pictures from the run's `pages/` folder and nothing else: no manifest and no proposed title. It returns the text printed on each page as it is printed, without correcting or guessing, and marks anything it cannot read. It cannot edit files or run commands.
+
+A rendered picture is named after its source file (`<source name> - page 001.png`), and that name is part of what old approvals bind, so it stays. The reader therefore sees the source file name in the path. Its instructions tell it to transcribe only what is printed and to ignore the path. This is a stated limit, not a guarantee.
+
+**Recording a reading.** The reading goes into the row's existing citation for that page, as a new `text` field:
+
+```json
+{"source": "rendered_page", "page": 2, "text": "THE ART OF ELECTRONICS\nPaul Horowitz\nWinfield Hill"}
+```
+
+The existing binding of cited pages already ties this to the exact picture, so a changed picture needs a new preview.
+
+**Use in the check.** A reading counts for any cited page, with or without a text layer. Many scans carry a poor OCR layer, and many digital books print the title as artwork, so limiting readings to pages with no text would push most of those books to a written reason. The guard is the label: a match that comes from a reading always shows as `found in AI page reading`, never as `found in book text`, and the reading is printed beside its picture in the preview.
+
+**Where subagents are not available.** The main AI writes the reading down from the picture before it proposes a title. The result is still shown as `found in AI page reading`. This is weaker, and the skill instructions say so.
+
+**Honest limit.** Code cannot prove who wrote a reading or that it was written blind. For scanned books the proof is two AI readings that agree, plus the person comparing the picture and the reading in the preview.
+
+### 3. The preview page
+
+- Each rendered page of a row is shown as a small picture that opens the full image, in place of the text link. Pictures load lazily, so a large library still opens.
+- Under the proposal: one line per checked field with its result and page, then `title_reason` when there is one.
+- An AI page reading is shown as text beside its picture.
+- Every `clean` PDF row, book or magazine, needs at least one rendered page. Without one, preview reports a conflict. EPUB and Kindle rows are not rendered today and are exempt.
+- To make that rule practical for a large library, `render_pages.py` gains a batch mode that renders page 1 of every PDF in the run's inventory. This is my call: without it, the AI would run one command per book.
+
+### 4. Catalogue search by title and author
+
+`lookup_isbn.py` gains a search mode for books with no ISBN. It asks Open Library and Google Books for the title and author and compares each returned record's title and authors with the row, using the same normalization as `compare_record`. `compare_record` itself needs an ISBN and treats any different title as a contradiction, which would be wrong for search results that naturally include other books, so the search has its own outcome rules:
+
+- `confirmed`: a returned record has the same title and the same authors.
+- `contradiction`: no record is confirmed, and a record has the same title with different authors.
+- `no_match`: neither of the above.
+- `unavailable` or `timeout`: the provider could not be asked.
+
+`confirmed` wins over the others. The outcome is saved as evidence of kind `title_lookup` with the provider and record link.
+
+The preview shows it. It never blocks and never fills in a title, author or ISBN by itself.
+
+This sends a book's title and author to those two services, where the ISBN lookup sends only the ISBN. It runs only when the command is run for that book. The skill instructions say this.
+
+### 5. Instructions
+
+`SKILL.md`, `references/conventions.md` and the agent files are updated to describe the check, `title_reason`, the reader subagent, the picture rule, the batch render and the title search. `install_agents.py`, `tools/package_skill.py` and discovery checking learn the third agent. An existing installation gets it through the normal update.
+
+## My calls, for you to check
+
+- The check looks at the first 10 PDF pages and the first 5 EPUB spine documents.
+- Every clean PDF or EPUB row is checked unless it is labelled a magazine, and the preview shows the label.
+- The output file name must agree with the checked title and one author, or the row needs a written reason.
+- An AI page reading counts on any cited page and is always labelled as an AI reading.
+- The reader subagent can see the source file name in the picture path. It is told to ignore it.
+- The title search has its own outcome rules, and a match on any returned record counts as confirmed.
+- An author name matches on its words in any order, and single letters are ignored.
+- Old approved runs keep working unchanged, where the ISBN rule chose to refuse them. Refusing here would block every old run, because none has title proof.
+- The first draft (`build_manifest.py`) is left as it is. The preview rule catches what it proposes.
+- The batch render of page 1 is included.
+- The title search informs only.
+
+## Left to the builder
+
+- The name and exact shape of the new list in the approved plan, and of the `title_lookup` evidence.
+- How EPUB spine text is extracted, within lxml and the existing `epub_package.py` helpers.
+- The preview's exact HTML and CSS, within "small picture, result lines, reading text".
+- The batch render's flag names, and its DPI.
+- The provider query formats, checked against the current Open Library and Google Books documentation.
+- Test layout, following the existing `skill/tests` files, test first.
