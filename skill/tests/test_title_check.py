@@ -172,3 +172,8 @@ def test_readings_come_from_cited_pages():
     row["evidence"].append({"source": "rendered_page", "page": 5, "text": 7})
     with pytest.raises(ValueError, match="page reading must be text: a.pdf page 5"):
         readings(row)
+
+
+def test_readings_ignore_evidence_that_is_not_a_citation():
+    assert readings({"src": "a.pdf", "evidence": None}) == []
+    assert readings({"src": "a.pdf", "evidence": ["note", 3, {"source": "rendered_page", "page": 1, "text": "DUNE"}]}) == [(1, "DUNE")]

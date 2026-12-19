@@ -255,8 +255,8 @@ def epub_pages_text(path: Path, rootfile: str | None = None) -> list[Page]:
 def readings(row: dict) -> list[Page]:
     """AI readings of rendered pages cited in the row's evidence. A blank reading is ignored."""
     pages = []
-    for entry in row.get("evidence", ()):
-        if entry.get("source") != "rendered_page" or "text" not in entry:
+    for entry in row.get("evidence") or []:
+        if not isinstance(entry, dict) or entry.get("source") != "rendered_page" or "text" not in entry:
             continue
         text = entry["text"]
         if not isinstance(text, str):
