@@ -262,10 +262,51 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
     return written
 
 
+def render_inventory(inventory: list[dict], source: Path, out_dir: Path,
+                     dpi: int = 150) -> tuple[list[Path], list[str]]:
+    """Render page 1 of every inventoried PDF that could be read, one failure not stopping the rest.
+
+    The batch keeps the default 150 DPI on purpose: a later request for more pages of the same
+    book merges into this record only when the DPI is the same."""
+    written, failures = [], []
+    for item in inventory:
+        if item["ext"] != ".pdf" or item.get("read_error"):
+            continue
+        rel = item["path"].replace("\\", "/")
+        try:
+            path = library_path(Path(source), rel)
+            if item.get("sha256") and sha256_file(path) != item["sha256"].lower():
+                raise ValueError("changed since inventory")
+            written.extend(render_pages(path, [1], out_dir, dpi, source_path=rel))
+        except (OSError, OverflowError, RuntimeError, ValueError) as exc:
+            failures.append(f"FAIL {rel}: {exc}")
+    return written, failures
+
+
+def _render_batch(args) -> int:
+    try:
+        inventory = load_json(args.inventory)
+        if not isinstance(inventory, list) or not all(isinstance(item, dict) for item in inventory):
+            raise ValueError("inventory must be a list of file entries")
+        written, failures = render_inventory(inventory, args.source, args.output, args.dpi)
+    except (KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError) as exc:
+        announce(f"FAIL: {exc}", stream=sys.stderr)
+        return 2
+    if written:
+        announce("\n".join(str(p) for p in written))
+    if failures:
+        announce("\n".join(failures), stream=sys.stderr)
+    announce(f"{len(written)} pages rendered, {len(failures)} PDFs failed -> {args.output}")
+    return 1 if failures else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("pdf", type=Path)
+    ap.add_argument("pdf", type=Path, nargs="?")
     ap.add_argument("-o", "--output", type=Path, required=True)
+    ap.add_argument("--inventory", type=Path,
+                    help="render page 1 of every PDF in this inventory.json instead of one PDF")
+    ap.add_argument("--source", type=Path, help="directory the inventory paths are relative to")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--pages", default="", help="1-based page spec, e.g. 1-5,9")
     mode.add_argument("--auto", action="store_true", help="look for pages without a usable text layer")
@@ -275,6 +316,21 @@ def main(argv=None) -> int:
     ap.add_argument("--dpi", type=int, default=150)
     ap.add_argument("--source-path", help="source-relative path used to link the image in the run preview")
     args = ap.parse_args(argv)
+    usage = None
+    if (args.pdf is None) == (args.inventory is None):
+        usage = "give either a PDF or --inventory, not both"
+    elif args.inventory is not None:
+        if args.pages or args.auto or args.source_path is not None:
+            usage = "--pages, --auto and --source-path cannot be used with --inventory"
+        elif args.source is None:
+            usage = "--source is required with --inventory"
+    elif args.source is not None:
+        usage = "--source is only used with --inventory"
+    if usage:
+        announce(f"FAIL: {usage}", stream=sys.stderr)
+        return 2
+    if args.inventory is not None:
+        return _render_batch(args)
     try:
         written = render_pages(args.pdf, args.pages, args.output, args.dpi, args.auto, args.limit,
                                scan_limit=args.scan_limit, source_path=args.source_path)
