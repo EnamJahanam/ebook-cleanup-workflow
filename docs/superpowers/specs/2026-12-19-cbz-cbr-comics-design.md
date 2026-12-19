@@ -188,6 +188,18 @@ These were not decided by the owner. Each is my choice and can be changed.
 - An existing tag file keeps everything this tool does not set, even where that means the file does not pass the official schema.
 - A run inventoried before this change keeps ignoring comic files until a new run is started.
 
+### Added while planning
+
+These came up when the build plan was written and the open facts were checked. They are also my choices.
+
+- Pillow decodes the page pictures. PyMuPDF 1.28.2 cannot open WebP, which many comics use. Pillow is already installed and pinned, and is now listed as a requirement. AVIF pages are read too.
+- More reasons make an archive not usable, each for the same promise that nothing is renamed, dropped or guessed: a zip entry name that holds a backslash, two tag files at the top level that differ only in letter case, a tag file larger than 5 MB, more than 10,000 entries, and a symbolic link inside a RAR.
+- A compressed RAR is judged usable only after one real read through the RAR program. A program can be present and still unable to read RAR, such as 7-Zip without its RAR part.
+- On Windows, 7-Zip is also looked for in its usual Program Files folder, because its installer does not put it on the PATH.
+- An invalid tag file is recorded in its own inventory field, `comic_info_error`, beside `comic_info`.
+- When an approved plan is rebuilt, the comic data is computed again and not copied from the approval. If what would be written no longer matches what was approved, the run stops and asks for a new preview.
+- The Linux test device installs `unar` as its RAR program, and the test devices fail, not skip, when no RAR program works.
+
 ## Left to the builder
 
 - The module layout. One small module that opens either container behind the `zipfile` style of interface that `rarfile` shares is the likely shape.
