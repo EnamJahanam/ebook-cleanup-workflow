@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from common import isbn13, issn8, md5_file, safe_join
+from common import edge_positions, isbn13, issn8, md5_file, safe_join
 
 
 def test_isbn13_valid_13():
@@ -57,3 +57,9 @@ def test_md5_file(tmp_path):
     p = tmp_path / "x.bin"
     p.write_bytes(b"abc")
     assert md5_file(p) == "900150983cd24fb0d6963f7d28e17f72"
+
+
+def test_edge_positions():
+    assert edge_positions(20, 10, 3) == [*range(1, 11), 18, 19, 20]
+    assert edge_positions(11, 10, 3) == list(range(1, 12))
+    assert edge_positions(1, 10, 3) == [1] and edge_positions(0, 10, 3) == []
