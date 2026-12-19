@@ -4,9 +4,11 @@ Pure module: it reads text and returns results, and never writes a file.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 from pathlib import PurePosixPath
 
+from build_manifest import ISSUE, issue_fields
 from common import text_key
 from metadata import split_creators
 
@@ -93,3 +95,124 @@ def check_book(row: dict, book_text: list[Page], read_text: list[Page]) -> list[
         not names or any(find_words(name, name_page) is not None for name in names))
     fields.append({"field": "file_name", "value": stem, "status": "matches" if matches else "differs"})
     return fields
+
+
+def _date_finder(year: int, month: str | None, day: int | None):
+    def find(_value, pages: list[Page]) -> int | None:
+        for number, text in pages:
+            words = text_key(text).split()
+            numbers = {int(word) for word in words if word.isdigit()}
+            if (str(year) in words
+                    and (month is None or month in words or month[:3] in words)
+                    and (day is None or day in numbers)):
+                return number
+        return None
+    return find
+
+
+def _issue_finder(issue: int):
+    def find(_value, pages: list[Page]) -> int | None:
+        for number, text in pages:
+            if any(int(match[1]) == issue for match in ISSUE.finditer(text)):
+                return number
+        return None
+    return find
+
+
+def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
+    """Masthead, date and issue number where the issue name states them, then the file name."""
+    title = row.get("title", "")
+    parts = issue_fields(title)
+    fields = []
+    if parts["masthead"]:
+        fields.append(_field("masthead", parts["masthead"],
+                             locate(find_run, parts["masthead"], book_text, read_text)))
+    if parts["year"] is not None:
+        month = parts["month"]
+        date = " ".join(str(part) for part in (
+            parts["day"], month and month.capitalize(), parts["year"])
+            if part is not None)
+        fields.append(_field("date", date, locate(
+            _date_finder(parts["year"], month, parts["day"]), date, book_text, read_text)))
+    if parts["issue number"] is not None:
+        issue = parts["issue number"]
+        fields.append(_field("issue_number", str(issue),
+                             locate(_issue_finder(issue), str(issue), book_text, read_text)))
+    stem = _stem(row)
+    fields.append({"field": "file_name", "value": stem,
+                   "status": "matches" if find_run(title, [(0, stem)]) is not None else "differs"})
+    return fields
+
+
+COMIC_NAME = re.compile(r"^(?P<series>.+?)(?: - (?P<kind>Issue|Volume) (?P<number>\d+))?"
+                        r"(?: \((?P<year>(?:19|20)\d{2})\))?$")
+
+
+def comic_parts(title: str) -> dict:
+    """Series, issue or volume number and year from a comic name such as `Saga - Issue 012 (2016)`."""
+    match = COMIC_NAME.match(title)
+    if not match:
+        return {"series": title.strip(), "kind": None, "number": None, "year": None}
+    return {"series": match["series"].strip(),
+            "kind": match["kind"].lower() if match["kind"] else None,
+            "number": int(match["number"]) if match["number"] else None,
+            "year": int(match["year"]) if match["year"] else None}
+
+
+def _comic_number_finder(series: str, issue: int):
+    pattern = re.compile(rf"(?:#|\bno\.?\s*|\bissue\s*#?\s*|\bvol(?:ume|\.)?\s*)0*{issue}\b", re.I)
+
+    def find(_value, pages: list[Page]) -> int | None:
+        for number, text in pages:
+            if pattern.search(text):
+                return number
+            bare = any(word.isdigit() and int(word) == issue for word in text_key(text).split())
+            if bare and find_run(series, [(number, text)]) is not None:
+                return number
+        return None
+    return find
+
+
+def _year_finder(year: int):
+    def find(_value, pages: list[Page]) -> int | None:
+        for number, text in pages:
+            if str(year) in text_key(text).split():
+                return number
+        return None
+    return find
+
+
+def check_comic(row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
+    """Series, number and year where the comic name states them, then the file name."""
+    title = row.get("title", "")
+    parts = comic_parts(title)
+    fields = [_field("series", parts["series"], locate(find_run, parts["series"], book_text, read_text))]
+    if parts["number"] is not None:
+        issue = parts["number"]
+        fields.append(_field("number", str(issue), locate(
+            _comic_number_finder(parts["series"], issue), str(issue), book_text, read_text)))
+    if parts["year"] is not None:
+        fields.append(_field("year", str(parts["year"]), locate(
+            _year_finder(parts["year"]), str(parts["year"]), book_text, read_text)))
+    stem = _stem(row)
+    fields.append({"field": "file_name", "value": stem,
+                   "status": "matches" if find_run(title, [(0, stem)]) is not None else "differs"})
+    return fields
+
+
+CHECKS = {"magazine": check_magazine, "comic": check_comic}
+
+
+def check_row(row: dict, book_text: list[Page], read_text: list[Page]) -> dict | None:
+    """The title check for one clean PDF or EPUB row, or None for any other row."""
+    if row.get("action") != "clean" or not str(row.get("src", "")).lower().endswith((".pdf", ".epub")):
+        return None
+    kind = row.get("type") if row.get("type") in CHECKS else "book"
+    return {"src": row["src"], "kind": kind,
+            "fields": CHECKS.get(kind, check_book)(row, book_text, read_text)}
+
+
+def unproven(check: dict) -> list[str]:
+    """A label for each field that is not found, or a file name that differs."""
+    return [f"author {field['value']}" if field["field"] == "author" else field["field"]
+            for field in check["fields"] if field["status"] in ("not_found", "differs")]
