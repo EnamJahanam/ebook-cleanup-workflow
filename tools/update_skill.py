@@ -188,14 +188,14 @@ def _activate(verified: Path, destination: Path, agents: Path, history: Path,
             journal("discovery", "intent")
             discover()
             journal("discovery", "done")
-            # Commit only what discovery saw: the staged tree and both managed agents.
+            # Commit only what discovery saw: the staged tree and every managed agent.
             changed = differences(expected, snapshot(destination))
             if changed:
                 raise OSError(f"CONFLICT the installed skill changed during discovery: {changed}")
             for agent in managed:
                 if not _same_file_bytes(agent, destination / "agents" / agent.name):
                     raise OSError(f"CONFLICT {agent} changed during discovery")
-            # The commit: saved while both agent backups and the prior skill still exist.
+            # The commit: saved while every agent backup and the prior skill still exist.
             record["status"] = "active"
             journal("commit", "done")
 

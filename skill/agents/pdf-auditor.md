@@ -24,6 +24,8 @@ and the files on disk. Keep the audit read-only.
   unrecorded source ebooks. Treat a duplicate keeper as a recorded decision.
 - Check the content and metadata of up to five archived or cleaned samples.
   Include any suspicious entries you can substantiate and state the sample size.
+- For each sampled book, compare the approved title with its page picture in
+  `pages/`, and report any row approved on `title_reason` alone.
 - Return discrepancies with exact paths and the observed file or field first,
   then confirmed counts and checks.
 
