@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 from common import FORMATS, isbn13, issn8
 
 ACTIONS = {"clean", "review", "duplicate", "copy_only", "hold"}
-TEXT_FIELDS = ("title", "author", "publisher", "date", "subject", "keywords", "isbn")
+TEXT_FIELDS = ("title", "author", "publisher", "date", "subject", "keywords", "isbn", "title_reason")
 DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$", re.I)
 
 

@@ -37,17 +37,19 @@ def _check_workflow(candidate: Path, working: Path, env: dict[str, str]) -> None
     source, output, done, run = (working / name for name in ("Input Δ", "Clean", "Done", "Run"))
     source.mkdir()
     original = source / "book.pdf"
-    cleaned = output / "Books/book.pdf"
+    cleaned = output / "Books/Author - Qualified.pdf"
     with pymupdf.open() as document:
-        document.new_page().insert_text((30, 40), "Qualification")
+        # The page prints the proposed title and author, so the preview's title check passes.
+        document.new_page().insert_text((30, 40), "Qualified\nby Author")
         document.save(original)
     before = sha256(original.read_bytes()).hexdigest()
     cli("inventory", source, "--run-dir", run, "--output-root", output,
         "--done", done, "--archive-mode", "retain")
     manifest, report = run / "manifest.json", run / "verify_report.json"
-    row = {"src": original.name, "dst": "Books/book.pdf", "action": "clean",
+    row = {"src": original.name, "dst": "Books/Author - Qualified.pdf", "action": "clean",
            "title": "Qualified", "author": "Author"}
     manifest.write_text(json.dumps([row]), encoding="utf-8")
+    cli("render_pages", "--inventory", run / "inventory.json", "--source", source, "-o", run / "pages")
     cli("preview", "--run-dir", run)
     digest = json.loads((run / "preview.json").read_text(encoding="utf-8")).get("digest")
     if not digest:

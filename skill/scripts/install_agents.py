@@ -1,4 +1,4 @@
-"""Install both managed subagents for OpenCode V2 as a single update."""
+"""Install the managed subagents for OpenCode V2 as a single update."""
 from __future__ import annotations
 
 import argparse
@@ -17,7 +17,7 @@ import tempfile
 from common import announce
 
 
-AGENT_NAMES = ("pdf-auditor.md", "pdf-documenter.md")
+AGENT_NAMES = ("pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md")
 
 
 class AgentRollbackError(OSError):

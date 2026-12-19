@@ -126,6 +126,7 @@ class EpubPackage:
         idrefs = [item.get("idref") for item in spine.findall("opf:itemref", NS)]
         if not idrefs or any(not resources.get(ref) for ref in idrefs):
             raise ValueError("EPUB spine is empty or references a missing or remote resource")
+        self.spine = [resources[ref] for ref in idrefs]
         if spine.get("toc") and not resources.get(spine.get("toc")):
             raise ValueError("EPUB spine references a missing table of contents")
 

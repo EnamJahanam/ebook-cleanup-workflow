@@ -126,6 +126,11 @@ def text_key(value: str | None) -> str:
     ).split())
 
 
+def edge_positions(count: int, first: int, last: int) -> list[int]:
+    """1-based positions of the first and last items of count, ascending, none repeated."""
+    return sorted({*range(1, min(first, count) + 1), *range(max(count - last, 0) + 1, count + 1)})
+
+
 def safe_join(root: Path, rel: str) -> Path:
     """Join rel under root, refusing any path that escapes root.
 

@@ -1,8 +1,11 @@
+import contextlib
+import io
+import sys
 from copy import deepcopy
 
 import pytest
 
-from lookup_isbn import lookup_isbn, parse_googlebooks, parse_openlibrary
+from lookup_isbn import compare_title, lookup_isbn, parse_googlebooks, parse_openlibrary, search_title
 
 GOOGLE = {"items": [{"volumeInfo": {
     "title": "Castles",
@@ -134,3 +137,64 @@ def test_invalid_isbn_returns_none():
 def test_matching_provider_title_alone_cannot_corroborate_a_document():
     record = parse_googlebooks(GOOGLE, "0486248984", expected={"title": "Castles"})
     assert record["status"] == "unconfirmed"
+
+
+def call(target, *args, expect=0):
+    """Run the main() of the module that defines target; return its stderr when the exit code matches."""
+    main = sys.modules[target.__module__].main
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            code = main([str(arg) for arg in args])
+        except SystemExit as exc:
+            code = exc.code
+    assert code == expect, stderr.getvalue()
+    if expect == 2:
+        assert stderr.getvalue().startswith("FAIL:"), stderr.getvalue()
+    return stderr.getvalue() or True
+
+
+OL = {"docs": [{"key": "/works/OL1W", "title": "Dune", "author_name": ["Frank Herbert"]}]}
+GB = {"items": [{"id": "g1", "volumeInfo": {"title": "Dune", "authors": ["Brian Herbert"]}}]}
+
+
+def fetcher(google, openlibrary, seen=None):
+    def fetch(url):
+        if seen is not None:
+            seen.append(url)
+        answer = google if "googleapis" in url else openlibrary
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    return fetch
+
+
+def test_title_and_authors_must_both_agree():
+    record = {"title": "Dune: A Novel", "main_title": "Dune", "authors": ["Frank Herbert"]}
+    assert compare_title(record, "Dune", ["Frank Herbert"]) == "confirmed"
+    assert compare_title(record, "Dune", ["Brian Herbert"]) == "contradiction"
+    assert compare_title(record, "Emma", ["Frank Herbert"]) == "no_match"
+
+
+def test_a_confirmed_record_wins_over_a_contradiction():
+    seen = []
+    result = search_title("Dune", ["Frank Herbert"], fetcher(GB, OL, seen))
+    assert (result["kind"], result["status"], result["source"]) == ("title_lookup", "confirmed", "openlibrary")
+    assert result["url"] == "https://openlibrary.org/works/OL1W" and len(result["attempts"]) == 2
+    assert "maxResults=5" in seen[0] and "limit=5" in seen[1] and "Dune" in seen[1]
+
+
+def test_other_books_in_the_results_are_no_match():
+    other = {"docs": [{"key": "/works/OL2W", "title": "Emma", "author_name": ["Jane Austen"]}]}
+    assert search_title("Dune", ["Frank Herbert"], fetcher({"items": []}, other))["status"] == "no_match"
+
+
+def test_provider_failure_is_reported_not_raised():
+    assert search_title("Dune", ["Frank Herbert"], fetcher(TimeoutError(), OSError("down")))["status"] == "timeout"
+
+
+def test_search_needs_a_title_and_an_author(tmp_path):
+    assert call(lookup_isbn, "--search", "--title", "Dune", "-o", tmp_path / "o.json", expect=2)
+    assert call(lookup_isbn, "--search", "9780486248981", "--title", "Dune", "--author", "X",
+                "-o", tmp_path / "o.json", expect=2)
+    assert call(lookup_isbn, "-o", tmp_path / "o.json", expect=2)

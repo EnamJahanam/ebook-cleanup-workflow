@@ -320,6 +320,7 @@ def test_r08_preview_flags_edited_separators_without_changing_the_plan(tmp_path)
     r = Run(tmp_path, "edited", "retain")
     rows = read(r.man)
     rows[0]["author"] = "Smith & Sons"
+    rows[0]["title_reason"] = "fixture"
     rows[0].pop("authors", None)
     r.man.write_text(json.dumps(rows), encoding="utf-8")
     call(preview, "--run-dir", r.run)

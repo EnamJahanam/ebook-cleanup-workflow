@@ -24,7 +24,9 @@ def read(file):
     return json.loads(file.read_text(encoding="utf-8"))
 
 
-def pdf(path, title="Title", body="Original", tags=""):
+def pdf(path, title="Title", body=None, tags=""):
+    # By default the page prints its title and author, as a real title page does, so the title check passes.
+    body = f"{title}\nSome Author" if body is None else body
     with pymupdf.open() as doc:
         doc.new_page().insert_text((30, 40), body)
         doc.set_metadata({"title": title, "author": "Some Author", "keywords": tags})
@@ -32,7 +34,7 @@ def pdf(path, title="Title", body="Original", tags=""):
 
 
 class Run:
-    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body="Original"):
+    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None, render=True):
         self.base = root / name
         src, output, done, self.run = [self.base / i for i in ("Input", "Output", "Done", "Run")]
         src.mkdir(parents=True)
@@ -44,6 +46,9 @@ class Run:
         self.rep = self.run / "verify_report.json"
         self.audit = self.run / "audit.json"
         call(inventory, src, "--run-dir", self.run, "--output-root", output, "--done", done, "--archive-mode", mode)
+        if render:
+            # Every cleaned PDF needs a page picture before approval.
+            call(render_pages, "--inventory", self.inv, "--source", src, "-o", self.run / "pages")
         call(build_manifest, self.inv, "-o", self.man)
         self.row = read(self.man)[0]
         self.dst = output / self.row["dst"]
@@ -166,6 +171,7 @@ def test_f06_archive_parent(tmp_path, late):
     man, rep = run / "manifest.json", run / "verify_report.json"
     call(inventory, src, "--run-dir", run, "--output-root", out, "--done", done)
     call(build_manifest, run / "inventory.json", "-o", man)
+    call(render_pages, "--inventory", run / "inventory.json", "--source", src, "-o", run / "pages")
     if late:
         call(preview, "--run-dir", run)
         call(preview, "--run-dir", run, "--approve", read(run / "preview.json")["digest"])
@@ -212,7 +218,7 @@ def test_f08_recommendation(tmp_path):
 
 def test_f09_tags(tmp_path):
     r = Run(tmp_path, "issue", file="T3 - October 2016 UK.pdf",
-            title="T3", tags="science; ISSN 0317-8471; personal")
+            title="T3", tags="science; ISSN 0317-8471; personal", body="T3\nOctober 2016\nSome Author")
     r.publish()
     with pymupdf.open(r.dst) as doc:
         tags = [s.strip() for s in doc.metadata["keywords"].split(";")]
@@ -231,6 +237,7 @@ def test_f10_epub_creator(tmp_path):
     man = run / "manifest.json"
     call(inventory, src, "--run-dir", run, "--output-root", out, "--archive-mode", "retain")
     call(build_manifest, run / "inventory.json", "-o", man)
+    man.write_text(json.dumps([dict(read(man)[0], title_reason="fixture")]), encoding="utf-8")
     call(preview, "--run-dir", run)
     call(preview, "--run-dir", run, "--approve", read(run / "preview.json")["digest"])
     call(apply, man)

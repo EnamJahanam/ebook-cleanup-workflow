@@ -91,7 +91,7 @@ def test_upgrades_and_rolls_back_with_two_run_histories(tmp_path):
         assert (staged / "requirements.txt").is_file()
 
     def discovered_v2():
-        for name in ("pdf-auditor.md", "pdf-documenter.md"):
+        for name in ("pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md"):
             assert _digest(agents / name) == _digest(versions["v2"] / "agents" / name)
         assert _digest(destination / "SKILL.md") == _digest(versions["v2"] / "SKILL.md")
 
@@ -111,12 +111,12 @@ def test_upgrades_and_rolls_back_with_two_run_histories(tmp_path):
     assert not (destination / "work").exists()
 
     active_paths = [destination / "SKILL.md", agents / "pdf-auditor.md", agents / "pdf-documenter.md",
-                    custom_file, custom_agent, *legacy_paths]
+                    agents / "pdf-reader.md", custom_file, custom_agent, *legacy_paths]
     before = {path: _digest(path) for path in active_paths}
 
     def discovery_failed():
         assert _digest(destination / "SKILL.md") == _digest(versions["v3"] / "SKILL.md")
-        for name in ("pdf-auditor.md", "pdf-documenter.md"):
+        for name in ("pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md"):
             assert _digest(agents / name) == _digest(versions["v3"] / "agents" / name)
         raise OSError("OpenCode discovery failure")
 
@@ -184,13 +184,40 @@ def test_r04_keep_changes_during_discovery(tmp_path):
     assert (Path(record["preserved_candidate"]) / "notes.md").read_bytes() == b"new content"
 
 
+@pytest.mark.parametrize("discovery", ["passes", "fails"])
+def test_upgrade_from_a_release_without_the_reader(tmp_path, discovery):
+    old, new = (provide_release(tmp_path, name) for name in ("old", "new"))
+    (old / "agents" / "pdf-reader.md").unlink()  # Released before the reader existed.
+    dest = shutil.copytree(old, tmp_path / "project/skills/pdf-cleanup")
+    agents = shutil.copytree(old / "agents", tmp_path / "project/agents")
+    history = tmp_path / "history"
+
+    def discover():
+        assert _digest(agents / "pdf-reader.md") == _digest(new / "agents/pdf-reader.md")
+        if discovery == "fails":
+            raise OSError("discovery failed")
+
+    run = lambda: update_skill(new, dest, agents, history, revision="new", previous=old,
+                               previous_revision="old", version_output="2.5.1",
+                               verify=lambda *_: None, discover=discover)
+    if discovery == "passes":
+        assert json.loads(run().read_bytes())["status"] == "active"
+        assert tree(dest) == tree(new) and tree(agents) == tree(new / "agents")
+        return
+    with pytest.raises(OSError, match="discovery failed"):
+        run()
+    assert tree(dest) == tree(old) and tree(agents) == tree(old / "agents")
+    assert not (agents / "pdf-reader.md").exists()
+
+
 def tree(root: Path) -> dict:
     return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
             for path in root.rglob("*")}
 
 
 @pytest.mark.parametrize("discovery", ["passes", "fails"])
-@pytest.mark.parametrize("edit", [None, "added", "deleted", "managed", "pdf-auditor.md", "pdf-documenter.md"])
+@pytest.mark.parametrize("edit", [None, "added", "deleted", "managed", "pdf-auditor.md", "pdf-documenter.md",
+                                  "pdf-reader.md"])
 def test_r04_edits_during_discovery_are_kept(tmp_path, discovery, edit):
     old, new = (provide_release(tmp_path, name) for name in ("old", "new"))
     dest = shutil.copytree(old, tmp_path / "project/skills/pdf-cleanup")
@@ -228,8 +255,9 @@ def test_r04_edits_during_discovery_are_kept(tmp_path, discovery, edit):
         assert record["agent_conflicts"] == [str(agents / edit)]
         assert (agents / edit).read_bytes() == b"agent edit"
         assert (Path(record["agent_backups"]) / edit).read_bytes() == (old / "agents" / edit).read_bytes()
-        others = [name for name in ("pdf-auditor.md", "pdf-documenter.md") if name != edit]
-        assert (agents / others[0]).read_bytes() == (old / "agents" / others[0]).read_bytes()
+        others = [name for name in ("pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md") if name != edit]
+        for other in others:
+            assert (agents / other).read_bytes() == (old / "agents" / other).read_bytes()
         assert tree(kept) == tree(new)
         return
     assert tree(agents) == tree(old / "agents")
@@ -341,7 +369,7 @@ def interrupted(tmp_path, point, first_install=False):
     return old, new, dest, agents, history, record
 
 
-POINTS = ["move_prior", "expose", "pdf-auditor.md", "pdf-documenter.md", "discovery", "commit"]
+POINTS = ["move_prior", "expose", "pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md", "discovery", "commit"]
 
 
 @pytest.mark.parametrize("point,first_install", [(point, first) for first in (False, True) for point in POINTS

@@ -109,6 +109,9 @@ def approved_plan(directory, config, manifest):
         validate_descriptors(payload["visual_evidence"], payload["entries"], load_json(directory / "inventory.json"))
         if not isinstance(payload["visual_evidence"], list):
             raise ValueError("invalid visual evidence")
+        # A plan approved before the title check has no title_checks and still rebuilds to its digest.
+        if "title_checks" in approval["payload"]:
+            payload["title_checks"] = approval["payload"]["title_checks"]
     if approval["digest"] != plan_digest(payload) or approval["payload"] != payload:
         raise ValueError("plan changed. Generate a fresh preview and record approval.")
     return payload, approval["digest"]

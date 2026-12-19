@@ -15,6 +15,7 @@ REQUIRED_FILES = (
     "constraints.txt",
     "agents/pdf-auditor.md",
     "agents/pdf-documenter.md",
+    "agents/pdf-reader.md",
     "references/conventions.md",
     "scripts/apply.py",
     "scripts/archive_done.py",
@@ -40,6 +41,7 @@ REQUIRED_FILES = (
     "scripts/report_output.py",
     "scripts/run_state.py",
     "scripts/scan_ids.py",
+    "scripts/title_check.py",
     "scripts/verification_history.py",
     "scripts/verification_run.py",
     "scripts/verify.py",
@@ -67,6 +69,7 @@ REQUIRED_FILES = (
     "tests/test_review_regressions.py",
     "tests/test_run_state.py",
     "tests/test_scan_ids.py",
+    "tests/test_title_check.py",
     "tests/test_verify.py",
 )
 RELEASE_PATTERNS = ("scripts/*.py", "tests/test_*.py")

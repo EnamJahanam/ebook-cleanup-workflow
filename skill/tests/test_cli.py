@@ -76,10 +76,17 @@ def approve(tmp_path, batch, mode="archive"):
             row.update(action="duplicate", dst=f"_DUPLICATES-for-review/{name}", keeper_src="東京.pdf")
         elif name == "東京.pdf":
             row.update(title="New Title", author="New Author", isbn="9780486248981",
-                       isbn_reason="Fixture: manual ISBN decision without printed evidence")
+                       isbn_reason="Fixture: manual ISBN decision without printed evidence",
+                       title_reason="fixture")
+        elif name == "in.epub":
+            row.update(title_reason="fixture")
         rows.append(row)
     manifest = run / "manifest.json"
     write(manifest, rows)
+    # bad.pdf is damaged on purpose and held for review, so the batch reports it and renders the rest.
+    rendered = cli(tmp_path, "render_pages", "--inventory", run / "inventory.json", "--source", source,
+                   "-o", run / "pages", code=1)
+    assert b"FAIL bad.pdf:" in rendered.stderr
     cli(tmp_path, "preview", "--run-dir", run)
     digest = read(run / "preview.json")["digest"]
     assert not output.exists() and not done.exists()

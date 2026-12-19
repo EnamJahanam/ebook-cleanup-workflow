@@ -17,10 +17,13 @@ from archive_metadata import capture_mtime
 from render_pages import render_record_path, source_key, validate_descriptors
 from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
 from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
+from title_check import check_row, epub_pages_text, is_checked, pdf_pages_text, readings, unproven
 
 
 def visual_evidence(directory, entries):
     root = library_path(directory, "pages")
+    inventory = load_json(directory / "inventory.json")
+    counted = {item["path"].replace("\\", "/") for item in inventory if item.get("pages")}
     records = []
     for row in sorted(entries, key=lambda item: item["src"]):
         if not row["src"].lower().endswith(".pdf"):
@@ -28,11 +31,15 @@ def visual_evidence(directory, entries):
         path = render_record_path(root, row["src"])
         if not path.exists():
             continue
+        if row["src"] not in counted:
+            # Inventory could not read this PDF's pages, so no picture of it can be validated.
+            # Ignoring it keeps one stray render from rejecting every other picture.
+            continue
         record = load_json(path)
         if not isinstance(record, dict) or record.get("src") != row["src"]:
             raise ValueError(f"rendered source mismatch: {path}")
         records.append({k: record.get(k) for k in ("src", "source_sha256", "settings", "pages")})
-    validate_descriptors(records, entries, load_json(directory / "inventory.json"))
+    validate_descriptors(records, entries, inventory)
     for record in records:
         folder = render_record_path(root, record["src"]).parent
         record["pages"].sort(key=lambda page: page["page"])
@@ -44,6 +51,31 @@ def visual_evidence(directory, entries):
                 if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise ValueError(f"invalid rendered PNG: {image}")
     return records
+
+
+def title_check(source, row):
+    """The title check of one row and its conflicts. No exception escapes, so one bad file is one conflict."""
+    src = row["src"]
+    if not is_checked(row):
+        return None, []
+    unreadable = "Cannot read {} for the title check: {}"
+    try:
+        read_text = readings(row)
+    except ValueError as exc:
+        return None, [str(exc)]
+    except Exception as exc:
+        return None, [unreadable.format(src, exc)]
+    try:
+        path = library_path(source, src)
+        book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
+                     else epub_pages_text(path, row.get("epub_rootfile")))
+        check = check_row(row, book_text, read_text)
+        missing = unproven(check)
+    except Exception as exc:
+        return None, [unreadable.format(src, exc)]
+    if missing and not str(row.get("title_reason") or "").strip():
+        return check, [f"Title not proven: {src}: {', '.join(missing)}. Correct the row or record title_reason."]
+    return check, []
 
 
 def preview(directory, config, manifest):
@@ -69,10 +101,17 @@ def preview(directory, config, manifest):
     counts = Counter(row["action"] for row in entries)
     budgets = {}
     archive_paths = []
+    title_checks = []
     diagnostics = []
     for row in entries:
         src = row["src"]
         item = inventory[src]
+        check = None
+        if config["schema_version"] == 2:
+            check, problems = title_check(source, row)
+            conflicts.extend(problems)
+            if check is not None:
+                title_checks.append(check)
         if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
             conflicts.append(f"Source changed: {src}")
         archive = row["action"] == "clean" and config["archive_mode"] == "archive"
@@ -100,6 +139,8 @@ def preview(directory, config, manifest):
                     if row.get(key)}
         # An empty subtitle is a recorded value, so show both components whenever the row has them.
         proposed.update({key: row[key] for key in ("main_title", "subtitle") if key in row})
+        if row.get("title_reason"):
+            proposed["title_reason"] = row["title_reason"]
         if (src.lower().endswith(".pdf") and "authors" not in row
                 and any(mark in row.get("author", "") for mark in ";&")):
             proposed["author_warning"] = ("Separators will split this PDF author into several XMP creators. "
@@ -114,13 +155,20 @@ def preview(directory, config, manifest):
                 conflicts.append(f"Cannot preview PDF keywords for {src}: {exc}")
         candidates = sorted({e["value"] for e in row.get("evidence") or []
                              if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
-        diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"],
+        diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
+                            "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
                             "before": item.get("epub_meta") or item.get("meta", {}),
                             "proposed": proposed, "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
                             "evidence": row.get("evidence", {}),
                             "original": str(done / src) if archive else str(source / src),
                             "source_sha256": row["source_sha256"]})
+    if config["schema_version"] == 2:
+        payload["title_checks"] = title_checks
+        pictured = {record["src"] for record in payload["visual_evidence"]}
+        conflicts.extend(f"No page picture: {row['src']}. Render a page before approval." for row in entries
+                         if is_checked(row) and row["src"].lower().endswith(".pdf")
+                         and row["src"] not in pictured)
     try:
         check_collisions(archive_paths)
     except ValueError as exc:
@@ -141,22 +189,50 @@ def html_preview(record, run_dir=None):
     def details(data):
         return escape(json.dumps(data, ensure_ascii=False, indent=2)) if data else ""
 
+    def check_lines(check):
+        # Every key added by the title check is read with .get, so a preview.json from before it still renders.
+        results = {"book_text": "found in book text", "ai_reading": "found in AI page reading",
+                   "not_found": "not found", "matches": "matches", "differs": "differs"}
+        lines = []
+        for field in (check or {}).get("fields", []):
+            result = results.get(field.get("status"), str(field.get("status")))
+            if field.get("status") in ("book_text", "ai_reading"):
+                result += f', page {field.get("page")}'
+            label = str(field.get("field", "")).replace("_", " ")
+            line = '{} "{}": {}'.format(label, field.get("value", ""), result)
+            lines.append(f"<li>{escape(line)}</li>")
+        return f'<ul>{"".join(lines)}</ul>' if lines else ""
+
     html_rows = []
     rendered = {r["src"]: r["pages"] for r in record["payload"].get("visual_evidence", [])}
     for row in record["rows"]:
+        evidence = row.get("evidence")
+        reading = {}
+        for entry in evidence if isinstance(evidence, list) else []:
+            if (isinstance(entry, dict) and entry.get("source") == "rendered_page" and type(entry.get("page")) is int
+                    and isinstance(entry.get("text"), str) and entry["text"].strip()):
+                reading.setdefault(entry.get("page"), []).append(entry["text"])
         images = []
         for page in rendered.get(row["src"], []):
-            href = "../pages/" + source_key(row["src"]) + "/" + quote(page["file"])
-            images.append(f'<a href="{escape(href)}">Page {escape(page["page"])}</a>')
+            href = escape("../pages/" + source_key(row["src"]) + "/" + quote(page["file"]))
+            number = escape(page["page"])
+            picture = f'<a href="{href}"><img src="{href}" alt="Page {number}" loading="lazy"></a>'
+            for text in reading.get(page["page"], []):
+                picture += f'<p>AI page reading, page {number}</p><pre>{escape(text)}</pre>'
+            images.append(f'<div class="page">{picture}</div>')
+        kind = f'<br>Type: {escape(row["type"])}' if row.get("type") else ""
+        reason = row.get("proposed", {}).get("title_reason")
+        reason = f'<p>title_reason: {escape(reason)}</p>' if reason else ""
         identifiers = ""
         if row["isbn_candidates"] or row["accepted_isbn"]:
             identifiers = (f'Candidate ISBNs {escape(", ".join(row["isbn_candidates"]) or "—")}<br>'
                            f'Accepted ISBN {escape(row["accepted_isbn"] or "—")}<br>')
         html_rows.append(
-            f'<tr><td>{escape(row["src"])}<br>{" ".join(images)}</td>'
-            f'<td>{escape(row["action"])}<br>{escape(row["reason"])}'
+            f'<tr><td>{escape(row["src"])}<br>{"".join(images)}</td>'
+            f'<td>{escape(row["action"])}{kind}<br>{escape(row["reason"])}'
             f'<br>{escape(row["keeper_src"] or "")}</td><td>{escape(row["dst"])}</td>'
-            f'<td><pre>{details(row["before"])}</pre></td><td><pre>{details(row["proposed"])}</pre></td>'
+            f'<td><pre>{details(row["before"])}</pre></td>'
+            f'<td><pre>{details(row["proposed"])}</pre>{check_lines(row.get("title_check"))}{reason}</td>'
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
@@ -172,7 +248,8 @@ def html_preview(record, run_dir=None):
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cleanup preview</title>'
         '<style>body{font:16px system-ui;margin:2rem;color:#182737}table{border-collapse:collapse}'
         'th,td{padding:.6rem;border:1px solid #b9c6d2;text-align:left;vertical-align:top}'
-        'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}</style><h1>Cleanup preview</h1>'
+        'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}img{display:block;max-width:9rem;height:auto}'
+        '.page{margin-top:.5rem}</style><h1>Cleanup preview</h1>'
         f'<p>Plan <code>{escape(record["digest"])}</code></p>{roots}'
         f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
         f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'

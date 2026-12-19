@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-from common import IDENTIFIER_DASHES, ISBN_LABEL, announce, isbn13, issn8, load_json, save_json, sha256_file
+from common import (IDENTIFIER_DASHES, ISBN_LABEL, announce, edge_positions, isbn13, issn8, load_json,
+                    save_json, sha256_file)
 from preflight import library_path, require_record_path
 
 DASHES = re.escape(IDENTIFIER_DASHES)
@@ -23,6 +24,8 @@ _LABEL_RE = re.compile(rf"(?<!\w){ISBN_LABEL}\s*:?\s*", re.I)
 _RUN_RE = re.compile(rf"(?<!\w)[0-9Xx]+(?:[ \t\u00a0\u202f{DASHES}]+[0-9Xx]+)*(?!\w)")
 _PIECE_RE = re.compile(rf"[0-9Xx]+(?:{SPACE}*[{DASHES}]{SPACE}*[0-9Xx]+)*")
 _DIGIT_RE = re.compile(r"[0-9Xx]")
+# The back cover and the pages just before it often carry the ISBN or ISSN.
+LAST_PAGES = 3
 
 
 def finding_context(lines, line, split=False):
@@ -171,10 +174,11 @@ def scan_pdf(path: Path, max_pages: int = 40, *, expected_sha256: str | None = N
     with fitz.open(path) as doc:
         if doc.needs_pass:
             raise ValueError("PDF is password protected")
-        inspected = min(doc.page_count, max_pages)
-        for index in range(inspected):
-            result = extract_ids(doc[index].get_text(), page=index + 1, with_evidence=True)
+        positions = edge_positions(doc.page_count, max_pages, LAST_PAGES)
+        for number in positions:
+            result = extract_ids(doc[number - 1].get_text(), page=number, with_evidence=True)
             evidence.extend(dict(row, source_sha256=digest) for row in result["evidence"])
+        inspected = len(positions)
         truncated = inspected < doc.page_count
     after = path.stat()
     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (

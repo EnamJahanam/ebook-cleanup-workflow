@@ -296,10 +296,9 @@ def unsupported_isbn_run(tmp_path, mode):
     from test_review_regressions import Run, read
     r = Run(tmp_path, "isbn", mode)
     rows = read(r.man)
-    rows[0].update(action="clean", isbn=ISBN, dst="Books/a.pdf")
+    rows[0].update(action="clean", isbn=ISBN)
     rows[0].pop("isbn_reason", None)
     r.man.write_text(json.dumps(rows), encoding="utf-8")
-    r.dst = r.dst.parent.parent / "Books" / "a.pdf"
     return r
 
 
@@ -332,7 +331,7 @@ def test_r12_reasoned_isbn_still_needs_its_cited_page(tmp_path):
     import preview
     from render_pages import render_pages
     from test_review_regressions import Run, call, read
-    r = Run(tmp_path, "cited", "retain")
+    r = Run(tmp_path, "cited", "retain", render=False)
     rows = read(r.man)
     rows[0].update(isbn=ISBN, isbn_reason="Copyright page shows this ISBN.")
     rows[0]["evidence"].append({"source": "rendered_page", "page": 1})

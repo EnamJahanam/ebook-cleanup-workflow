@@ -195,16 +195,16 @@ def test_missing_cited_image_prevents_preview_and_omits_link(tmp_path):
     from common import save_json
     from test_review_regressions import Run, call, read
 
-    run = Run(tmp_path, "citation", "retain")
+    run = Run(tmp_path, "citation", "retain", render=False)
     run.row["evidence"].append({"source": "rendered_page", "page": 1})
     save_json([run.row], run.man)
     call(preview, "--run-dir", run.run, expect=1)
     assert read(run.run / "preview.json")["conflicts"]
     html = run.run / "reports" / "preview.html"
-    assert "<a href=" not in html.read_text(encoding="utf-8")
+    assert "<img src=" not in html.read_text(encoding="utf-8")
     render_pages(run.src, [1], run.run / "pages", dpi=50, source_path=run.src.name)
     run.approve()
-    assert "<a href=" in html.read_text(encoding="utf-8")
+    assert '<img src="../pages/' in html.read_text(encoding="utf-8")
 
 
 def test_restore_uses_frozen_evidence_without_cache(tmp_path):
@@ -377,3 +377,70 @@ def test_r10_pages_rendered_separately_are_cited_and_approved(tmp_path, monkeypa
     # A later render with other settings replaces the cache but not the frozen approval.
     render_pages(run.src, "1", root, dpi=75, source_path=run.src.name)
     assert run.recover("status")[0] == 0
+
+
+def library(tmp_path, pdfs=(), others=(), broken=(), pages=1):
+    """A source folder with real PDFs of the given page count, other ebooks and damaged PDFs."""
+    source, out = tmp_path / "library", tmp_path / "pages"
+    for name in pdfs:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with fitz.open() as doc:
+            for number in range(1, pages + 1):
+                doc.new_page().insert_text((72, 72), f"{path.stem} page {number}")
+            doc.save(path)
+    for name in (*others, *broken):
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not a real ebook")
+    return source, out
+
+
+def saved_inventory(tmp_path, source):
+    from common import save_json
+    from inventory import inventory_dir
+    path = tmp_path / "inventory.json"
+    save_json(inventory_dir(source), path)
+    return path
+
+
+def test_batch_renders_page_one_of_every_pdf(tmp_path):
+    from inventory import inventory_dir
+    from render_pages import render_inventory
+    source, out = library(tmp_path, pdfs=["a.pdf", "sub/b.pdf"], others=["c.epub"])
+    written, failures = render_inventory(inventory_dir(source), source, out)
+    assert sorted(p.name for p in written) == ["a - page 001.png", "b - page 001.png"] and failures == []
+    assert load_json(render_record_path(out, "sub/b.pdf"))["pages"][0]["page"] == 1
+
+
+def test_batch_reports_a_bad_pdf_and_renders_the_rest(tmp_path):
+    from test_review_regressions import call
+    source, out = library(tmp_path, pdfs=["a.pdf"], broken=["bad.pdf"])
+    code, text = call(renderer, "--inventory", saved_inventory(tmp_path, source), "--source", source, "-o", out,
+                      expect=1)
+    assert "FAIL bad.pdf:" in text and (render_record_path(out, "a.pdf")).is_file()
+
+
+def test_batch_page_merges_with_a_later_request(tmp_path):
+    from inventory import inventory_dir
+    from render_pages import render_inventory
+    source, out = library(tmp_path, pdfs=["a.pdf"], pages=3)
+    render_inventory(inventory_dir(source), source, out)
+    render_pages(source / "a.pdf", "2-3", out, source_path="a.pdf")
+    assert [p["page"] for p in load_json(render_record_path(out, "a.pdf"))["pages"]] == [1, 2, 3]
+
+
+def test_batch_refuses_single_file_options(tmp_path):
+    from test_review_regressions import call
+    assert call(renderer, "--inventory", "i.json", "--source", tmp_path, "--pages", "1", "-o", tmp_path, expect=2)
+
+
+def test_batch_does_not_render_a_pdf_inventory_could_not_read(tmp_path):
+    from inventory import inventory_dir
+    from render_pages import render_inventory
+    source, out = library(tmp_path, pdfs=["a.pdf"])
+    items = inventory_dir(source)
+    items[0].update(pages=None, metadata_error="damaged")       # openable after repair, but not inventoried
+    written, failures = render_inventory(items, source, out)
+    assert written == [] and failures == ["FAIL a.pdf: inventory could not read this PDF"]
+    assert not render_record_path(out, "a.pdf").exists()
