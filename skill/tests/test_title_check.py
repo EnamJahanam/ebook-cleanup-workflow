@@ -1,9 +1,15 @@
+import json
 import zipfile
 
 import pymupdf
 import pytest
 
+import apply
+import preview
+import render_pages
+from run_state import plan_digest
 from test_metadata_epub import CONTAINER
+from test_review_regressions import Run, call, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
                          find_run, find_words, pdf_pages_text, readings, unproven)
 
@@ -177,3 +183,75 @@ def test_readings_come_from_cited_pages():
 def test_readings_ignore_evidence_that_is_not_a_citation():
     assert readings({"src": "a.pdf", "evidence": None}) == []
     assert readings({"src": "a.pdf", "evidence": ["note", 3, {"source": "rendered_page", "page": 1, "text": "DUNE"}]}) == [(1, "DUNE")]
+
+
+def previewed(run, expect=0):
+    code, text = call(preview, "--run-dir", run.run, expect=expect)
+    return read(run.run / "preview.json"), text
+
+
+def edit(run, **changes):
+    row = read(run.man)[0]; row.update(changes)
+    run.man.write_text(json.dumps([row]), encoding="utf-8")
+
+
+def test_unproven_title_blocks_the_preview_until_a_reason_is_recorded(tmp_path):
+    run = Run(tmp_path, "r", title="Wrong Title", body="A Real Book by Some Author")
+    record, _ = previewed(run, expect=1)
+    assert any(c.startswith(f"Title not proven: {run.row['src']}: title") for c in record["conflicts"])
+    edit(run, title_reason="Title page is artwork; confirmed from the cover picture")
+    record, _ = previewed(run)
+    assert record["payload"]["title_checks"][0]["fields"][0]["status"] == "not_found"
+    assert record["rows"][0]["proposed"]["title_reason"].startswith("Title page is artwork")
+
+
+def test_title_printed_in_the_book_passes(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    record, _ = previewed(run)
+    assert unproven(record["payload"]["title_checks"][0]) == []
+
+
+def test_a_page_reading_proves_a_scanned_title(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="x")
+    call(render_pages, run.src, "--source-path", run.row["src"], "--pages", "1", "-o", run.run / "pages")
+    edit(run, evidence=[{"source": "rendered_page", "page": 1, "text": "DUNE\nSome Author"}])
+    fields = previewed(run)[0]["payload"]["title_checks"][0]["fields"]
+    assert {f["status"] for f in fields if f["field"] != "file_name"} == {"ai_reading"}
+
+
+def test_title_reason_must_be_text(tmp_path):
+    run = Run(tmp_path, "r"); edit(run, title_reason=5)
+    assert "title_reason must be text" in call(preview, "--run-dir", run.run, expect=2)[1]
+
+
+def test_unreadable_source_is_one_conflict_not_a_crash(tmp_path, monkeypatch):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    monkeypatch.setattr(preview, "pdf_pages_text", lambda path: (_ for _ in ()).throw(ValueError("PDF is password protected")))
+    record, text = previewed(run, expect=1)
+    assert f"Cannot read {run.row['src']} for the title check: PDF is password protected" in record["conflicts"]
+    assert "Traceback" not in text and len(record["rows"]) == 1
+
+
+def test_a_reading_that_is_not_text_is_a_conflict(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    call(render_pages, run.src, "--source-path", run.row["src"], "--pages", "1", "-o", run.run / "pages")
+    edit(run, evidence=[{"source": "rendered_page", "page": 1, "text": 7}])
+    assert any("page reading must be text" in c for c in previewed(run, expect=1)[0]["conflicts"])
+
+
+def test_an_approval_made_before_this_change_still_applies(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author"); run.approve()
+    approval = read(run.run / "approved.json")
+    del approval["payload"]["title_checks"]                     # what an older version recorded
+    approval["digest"] = plan_digest(approval["payload"])
+    (run.run / "approved.json").write_text(json.dumps(approval), encoding="utf-8")
+    call(apply, run.man)
+    assert run.dst.is_file()
+
+
+def test_a_changed_title_check_invalidates_the_approval(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author"); run.approve()
+    approval = read(run.run / "approved.json")
+    approval["payload"]["title_checks"][0]["fields"][0]["status"] = "ai_reading"
+    (run.run / "approved.json").write_text(json.dumps(approval), encoding="utf-8")
+    assert "plan changed" in call(apply, run.man, expect=None)[1]

@@ -17,6 +17,7 @@ from archive_metadata import capture_mtime
 from render_pages import render_record_path, source_key, validate_descriptors
 from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
 from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
+from title_check import check_row, epub_pages_text, is_checked, pdf_pages_text, readings, unproven
 
 
 def visual_evidence(directory, entries):
@@ -46,6 +47,31 @@ def visual_evidence(directory, entries):
     return records
 
 
+def title_check(source, row):
+    """The title check of one row and its conflicts. No exception escapes, so one bad file is one conflict."""
+    src = row["src"]
+    if not is_checked(row):
+        return None, []
+    unreadable = "Cannot read {} for the title check: {}"
+    try:
+        read_text = readings(row)
+    except ValueError as exc:
+        return None, [str(exc)]
+    except Exception as exc:
+        return None, [unreadable.format(src, exc)]
+    try:
+        path = library_path(source, src)
+        book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
+                     else epub_pages_text(path, row.get("epub_rootfile")))
+        check = check_row(row, book_text, read_text)
+        missing = unproven(check)
+    except Exception as exc:
+        return None, [unreadable.format(src, exc)]
+    if missing and not str(row.get("title_reason") or "").strip():
+        return check, [f"Title not proven: {src}: {', '.join(missing)}. Correct the row or record title_reason."]
+    return check, []
+
+
 def preview(directory, config, manifest):
     require_current(config)
     recorded_tool(config)
@@ -69,10 +95,17 @@ def preview(directory, config, manifest):
     counts = Counter(row["action"] for row in entries)
     budgets = {}
     archive_paths = []
+    title_checks = []
     diagnostics = []
     for row in entries:
         src = row["src"]
         item = inventory[src]
+        check = None
+        if config["schema_version"] == 2:
+            check, problems = title_check(source, row)
+            conflicts.extend(problems)
+            if check is not None:
+                title_checks.append(check)
         if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
             conflicts.append(f"Source changed: {src}")
         archive = row["action"] == "clean" and config["archive_mode"] == "archive"
@@ -100,6 +133,8 @@ def preview(directory, config, manifest):
                     if row.get(key)}
         # An empty subtitle is a recorded value, so show both components whenever the row has them.
         proposed.update({key: row[key] for key in ("main_title", "subtitle") if key in row})
+        if row.get("title_reason"):
+            proposed["title_reason"] = row["title_reason"]
         if (src.lower().endswith(".pdf") and "authors" not in row
                 and any(mark in row.get("author", "") for mark in ";&")):
             proposed["author_warning"] = ("Separators will split this PDF author into several XMP creators. "
@@ -114,13 +149,16 @@ def preview(directory, config, manifest):
                 conflicts.append(f"Cannot preview PDF keywords for {src}: {exc}")
         candidates = sorted({e["value"] for e in row.get("evidence") or []
                              if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
-        diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"],
+        diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
+                            "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
                             "before": item.get("epub_meta") or item.get("meta", {}),
                             "proposed": proposed, "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
                             "evidence": row.get("evidence", {}),
                             "original": str(done / src) if archive else str(source / src),
                             "source_sha256": row["source_sha256"]})
+    if config["schema_version"] == 2:
+        payload["title_checks"] = title_checks
     try:
         check_collisions(archive_paths)
     except ValueError as exc:

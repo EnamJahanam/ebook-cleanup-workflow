@@ -296,10 +296,9 @@ def unsupported_isbn_run(tmp_path, mode):
     from test_review_regressions import Run, read
     r = Run(tmp_path, "isbn", mode)
     rows = read(r.man)
-    rows[0].update(action="clean", isbn=ISBN, dst="Books/a.pdf")
+    rows[0].update(action="clean", isbn=ISBN)
     rows[0].pop("isbn_reason", None)
     r.man.write_text(json.dumps(rows), encoding="utf-8")
-    r.dst = r.dst.parent.parent / "Books" / "a.pdf"
     return r
 
 

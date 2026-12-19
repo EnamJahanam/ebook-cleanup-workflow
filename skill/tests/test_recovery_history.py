@@ -111,6 +111,7 @@ def test_legacy_restore_preserves_current_archive_and_old_plan(tmp_path):
     approval = load_json(r.run / "approved.json")
     approval["payload"]["config"] = config
     approval["payload"].pop("visual_evidence")
+    approval["payload"].pop("title_checks")
     approval["digest"] = plan_digest(approval["payload"])
     save_json(approval, r.run / "approved.json")
     for path in sorted((r.run / "events").glob("*.json")):

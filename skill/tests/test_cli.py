@@ -76,7 +76,10 @@ def approve(tmp_path, batch, mode="archive"):
             row.update(action="duplicate", dst=f"_DUPLICATES-for-review/{name}", keeper_src="東京.pdf")
         elif name == "東京.pdf":
             row.update(title="New Title", author="New Author", isbn="9780486248981",
-                       isbn_reason="Fixture: manual ISBN decision without printed evidence")
+                       isbn_reason="Fixture: manual ISBN decision without printed evidence",
+                       title_reason="fixture")
+        elif name == "in.epub":
+            row.update(title_reason="fixture")
         rows.append(row)
     manifest = run / "manifest.json"
     write(manifest, rows)

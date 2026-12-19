@@ -210,9 +210,14 @@ def check_comic(row: dict, book_text: list[Page], read_text: list[Page]) -> list
 CHECKS = {"magazine": check_magazine, "comic": check_comic}
 
 
+def is_checked(row: dict) -> bool:
+    """Whether the row gets a title check: a clean PDF or EPUB."""
+    return row.get("action") == "clean" and str(row.get("src", "")).lower().endswith((".pdf", ".epub"))
+
+
 def check_row(row: dict, book_text: list[Page], read_text: list[Page]) -> dict | None:
     """The title check for one clean PDF or EPUB row, or None for any other row."""
-    if row.get("action") != "clean" or not str(row.get("src", "")).lower().endswith((".pdf", ".epub")):
+    if not is_checked(row):
         return None
     kind = row.get("type") if row.get("type") in CHECKS else "book"
     return {"src": row["src"], "kind": kind,
