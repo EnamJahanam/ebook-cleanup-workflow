@@ -161,7 +161,7 @@ def preview(directory, config, manifest):
         payload["title_checks"] = title_checks
         pictured = {record["src"] for record in payload["visual_evidence"]}
         conflicts.extend(f"No page picture: {row['src']}. Render a page before approval." for row in entries
-                         if row["action"] == "clean" and row["src"].lower().endswith(".pdf")
+                         if is_checked(row) and row["src"].lower().endswith(".pdf")
                          and row["src"] not in pictured)
     try:
         check_collisions(archive_paths)

@@ -273,6 +273,10 @@ def render_inventory(inventory: list[dict], source: Path, out_dir: Path,
         if item["ext"] != ".pdf" or item.get("read_error"):
             continue
         rel = item["path"].replace("\\", "/")
+        if item.get("metadata_error") or not item.get("pages"):
+            # Its page count is unknown, so preview would reject the picture and with it every other one.
+            failures.append(f"FAIL {rel}: inventory could not read this PDF")
+            continue
         try:
             path = library_path(Path(source), rel)
             if item.get("sha256") and sha256_file(path) != item["sha256"].lower():

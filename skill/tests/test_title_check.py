@@ -140,8 +140,9 @@ def epub_with_sections(tmp_path, bodies):
         z.writestr("META-INF/container.xml", CONTAINER)
         z.writestr("OPS/main.opf", opf)
         for n, body in enumerate(bodies, 1):
-            z.writestr(f"OPS/s{n}.xhtml", '<?xml version="1.0" encoding="utf-8"?>'
-                       f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>')
+            whole = body.lstrip().startswith("<html")        # a whole document is written as given
+            z.writestr(f"OPS/s{n}.xhtml", '<?xml version="1.0" encoding="utf-8"?>' + (body if whole else
+                       f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'))
     return path
 
 
@@ -286,3 +287,88 @@ def test_preview_page_renders_a_record_from_before_this_change():
                      "before": {}, "proposed": {}, "isbn_candidates": [], "accepted_isbn": "", "evidence": [],
                      "original": "s/a.pdf", "source_sha256": "0" * 64}]}
     assert "Books/A.pdf" in html_preview(old)
+
+
+# Found by the review of the whole branch.
+
+def test_magazine_name_without_a_separator_is_still_checked():
+    row = {"src": "m.pdf", "dst": "Magazines/Totally Wrong.pdf", "title": "Totally Wrong", "type": "magazine"}
+    assert statuses(check_magazine(row, [(1, "Cooking weekly")], []))["masthead"] == "not_found"
+    wired = dict(row, title="Wired UK", dst="Magazines/Wired UK.pdf")
+    assert statuses(check_magazine(wired, [(1, "WIRED UK edition")], []))["masthead"] == "book_text"
+
+
+def test_magazine_and_comic_authors_are_checked():
+    comic = {"src": "c.pdf", "dst": "Comics/Saga (2016).pdf", "title": "Saga (2016)", "type": "comic",
+             "author": "Wrong Person", "action": "clean"}
+    assert unproven(check_row(comic, [(1, "SAGA 2016 Real Person")], [])) == ["author Wrong Person"]
+    magazine = {"src": "m.pdf", "dst": "Magazines/T3 - October 2016.pdf", "title": "T3 - October 2016",
+                "type": "magazine", "authors": ["Wrong Person"], "action": "clean"}
+    assert unproven(check_row(magazine, [(1, "T3 October 2016")], [])) == ["author Wrong Person"]
+
+
+def test_epub_head_title_is_not_book_text(tmp_path):
+    book = epub_with_sections(tmp_path, [
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Some Wrong Title</title>'
+        '<style>p{color:red}</style></head><body><p>Chapter One</p></body></html>'])
+    assert [text.strip() for _, text in epub_pages_text(book)] == ["Chapter One"]
+
+
+def test_epub_blocks_do_not_run_together(tmp_path):
+    book = epub_with_sections(tmp_path, ["<h1>The Hobbit</h1><p>J. R. R. <b>Tol</b>kien</p><p>one<br/>two</p>"])
+    pages = epub_pages_text(book)
+    assert find_run("The Hobbit", pages) == 1 and find_words("J. R. R. Tolkien", pages) == 1
+    assert find_run("one two", pages) == 1 and find_run("Hobbit J", pages) == 1
+
+
+def test_author_in_a_script_without_spaces():
+    assert find_words("村上春樹", [(1, "ノルウェイの森　村上春樹著　講談社")]) == 1
+    assert find_words("村上春樹", [(1, "ノルウェイの森")]) is None
+
+
+def test_comic_issue_is_not_proven_by_a_volume_number():
+    issue = {"src": "s.pdf", "dst": "Comics/Saga - Issue 003.pdf", "title": "Saga - Issue 003", "type": "comic"}
+    volume = dict(issue, title="Saga - Volume 03", dst="Comics/Saga - Volume 03.pdf")
+    assert statuses(check_comic(issue, [(1, "SAGA Vol. 3")], []))["number"] == "not_found"
+    assert statuses(check_comic(issue, [(1, "SAGA"), (2, "Issue #3")], []))["number"] == "book_text"
+    assert statuses(check_comic(issue, [(1, "SAGA\n3")], []))["number"] == "book_text"
+    assert statuses(check_comic(volume, [(1, "SAGA"), (2, "Vol. 3")], []))["number"] == "book_text"
+    assert statuses(check_comic(volume, [(1, "SAGA Issue 3")], []))["number"] == "not_found"
+
+
+def test_odd_digits_and_types_do_not_raise():
+    row = {"src": "m.pdf", "dst": "Magazines/T3 - 1 October 2016.pdf", "title": "T3 - 1 October 2016",
+           "type": "magazine"}
+    assert statuses(check_magazine(row, [(1, "T3 \u1369 October 2016")], []))["date"] == "not_found"
+    comic = {"src": "s.pdf", "dst": "Comics/Saga - Issue 001.pdf", "title": "Saga - Issue 001", "type": "comic"}
+    assert statuses(check_comic(comic, [(1, "SAGA \u1369")], []))["number"] == "not_found"
+    listed = {"src": "a.pdf", "dst": "Books/A.pdf", "title": "A", "action": "clean", "type": ["comic"]}
+    assert check_row(listed, [], [])["kind"] == "book"
+
+
+def test_a_copy_only_pdf_or_epub_is_checked_like_a_clean_one():
+    row = {"src": "a.pdf", "dst": "Books/Wrong Author - Wrong Title.pdf", "title": "Wrong Title",
+           "author": "Wrong Author", "action": "copy_only"}
+    assert unproven(check_row(row, [(1, "Dune by Frank Herbert")], [])) == ["title", "author Wrong Author"]
+    assert check_row(dict(row, src="a.epub"), [], []) is not None
+    assert check_row(dict(row, src="a.mobi"), [], []) is None
+
+
+def test_a_copy_only_pdf_needs_a_reason_and_a_picture(tmp_path):
+    run = Run(tmp_path, "r", title="Wrong Title", body="Dune by Frank Herbert", render=False)
+    edit(run, action="copy_only")
+    conflicts = previewed(run, expect=1)[0]["conflicts"]
+    assert any(c.startswith(f"Title not proven: {run.row['src']}: title") for c in conflicts)
+    assert f"No page picture: {run.row['src']}. Render a page before approval." in conflicts
+
+
+def test_epub_title_must_be_in_the_visible_text(tmp_path):
+    book = epub_with_sections(tmp_path, [
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Dune</title></head>'
+        '<body><h1>Emma</h1><p>Jane Austen</p></body></html>'])
+    row = {"src": book.name, "dst": "Books/Jane Austen - Dune.epub", "title": "Dune", "authors": ["Jane Austen"],
+           "action": "clean"}
+    check, problems = preview.title_check(book.parent, row)
+    assert problems == [f"Title not proven: {book.name}: title. Correct the row or record title_reason."]
+    check, problems = preview.title_check(book.parent, dict(row, title="Emma", dst="Books/Jane Austen - Emma.epub"))
+    assert problems == [] and unproven(check) == []

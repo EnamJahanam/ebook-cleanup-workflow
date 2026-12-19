@@ -433,3 +433,14 @@ def test_batch_page_merges_with_a_later_request(tmp_path):
 def test_batch_refuses_single_file_options(tmp_path):
     from test_review_regressions import call
     assert call(renderer, "--inventory", "i.json", "--source", tmp_path, "--pages", "1", "-o", tmp_path, expect=2)
+
+
+def test_batch_does_not_render_a_pdf_inventory_could_not_read(tmp_path):
+    from inventory import inventory_dir
+    from render_pages import render_inventory
+    source, out = library(tmp_path, pdfs=["a.pdf"])
+    items = inventory_dir(source)
+    items[0].update(pages=None, metadata_error="damaged")       # openable after repair, but not inventoried
+    written, failures = render_inventory(items, source, out)
+    assert written == [] and failures == ["FAIL a.pdf: inventory could not read this PDF"]
+    assert not render_record_path(out, "a.pdf").exists()

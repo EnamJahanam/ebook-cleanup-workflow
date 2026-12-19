@@ -218,7 +218,7 @@ def test_f08_recommendation(tmp_path):
 
 def test_f09_tags(tmp_path):
     r = Run(tmp_path, "issue", file="T3 - October 2016 UK.pdf",
-            title="T3", tags="science; ISSN 0317-8471; personal", body="T3\nOctober 2016")
+            title="T3", tags="science; ISSN 0317-8471; personal", body="T3\nOctober 2016\nSome Author")
     r.publish()
     with pymupdf.open(r.dst) as doc:
         tags = [s.strip() for s in doc.metadata["keywords"].split(";")]

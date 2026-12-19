@@ -32,7 +32,7 @@ Today the title depends on one AI reading the pages well and on a person noticin
 ## Non-goals
 
 - CBZ and CBR comic files. The library has them, and they need their own project after this one: see "Follow-up project" at the end.
-- Kindle files (MOBI, AZW3). The tool does not read their text today. This includes `copy_only` rows, which are renamed without any check.
+- Kindle files (MOBI, AZW3). The tool does not read their text today. This includes Kindle `copy_only` rows, which are renamed without any check. A `copy_only` PDF or EPUB is checked like a `clean` one: the review of the finished branch found it was a way to rename a file with no check.
 - OCR programs. The AI's vision reads scanned pages.
 - New report content. The check result lives in the preview and in the approved plan. The cleanup report and audit trail are not changed.
 - Checking publisher, date or subject against the book.
