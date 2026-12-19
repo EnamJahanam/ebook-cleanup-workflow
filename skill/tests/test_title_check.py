@@ -7,6 +7,7 @@ import pytest
 import apply
 import preview
 import render_pages
+from preview import html_preview
 from run_state import plan_digest
 from test_metadata_epub import CONTAINER
 from test_review_regressions import Run, call, read
@@ -263,3 +264,25 @@ def test_a_cleaned_pdf_without_a_picture_blocks_the_preview(tmp_path):
     assert f"No page picture: {run.row['src']}. Render a page before approval." in record["conflicts"]
     call(render_pages, "--inventory", run.inv, "--source", run.src.parent, "-o", run.run / "pages")
     assert not previewed(run)[0]["conflicts"]
+
+
+def test_preview_page_shows_pictures_results_and_readings(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune")
+    edit(run, type="book", title_reason="Author is on the spine only",
+         evidence=[{"source": "rendered_page", "page": 1, "text": "<b>DUNE</b>"}])
+    previewed(run)
+    page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    assert 'alt="Page 1" loading="lazy"' in page and "page%20001.png" in page     # the address is URL-quoted
+    assert 'title &quot;Dune&quot;: found in book text, page 1' in page
+    assert 'author &quot;Some Author&quot;: not found' in page
+    assert "AI page reading, page 1" in page and "&lt;b&gt;DUNE&lt;/b&gt;" in page and "<b>DUNE" not in page
+    assert "Type: book" in page and "Author is on the spine only" in page
+
+
+def test_preview_page_renders_a_record_from_before_this_change():
+    old = {"digest": "d", "counts": {}, "conflicts": [], "space": [],
+           "payload": {"config": {"source": "s", "output": "o", "archive_mode": "retain", "done": None}},
+           "rows": [{"src": "a.pdf", "dst": "Books/A.pdf", "action": "clean", "reason": "", "keeper_src": None,
+                     "before": {}, "proposed": {}, "isbn_candidates": [], "accepted_isbn": "", "evidence": [],
+                     "original": "s/a.pdf", "source_sha256": "0" * 64}]}
+    assert "Books/A.pdf" in html_preview(old)

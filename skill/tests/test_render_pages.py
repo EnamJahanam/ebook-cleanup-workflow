@@ -201,10 +201,10 @@ def test_missing_cited_image_prevents_preview_and_omits_link(tmp_path):
     call(preview, "--run-dir", run.run, expect=1)
     assert read(run.run / "preview.json")["conflicts"]
     html = run.run / "reports" / "preview.html"
-    assert "<a href=" not in html.read_text(encoding="utf-8")
+    assert "<img src=" not in html.read_text(encoding="utf-8")
     render_pages(run.src, [1], run.run / "pages", dpi=50, source_path=run.src.name)
     run.approve()
-    assert "<a href=" in html.read_text(encoding="utf-8")
+    assert '<img src="../pages/' in html.read_text(encoding="utf-8")
 
 
 def test_restore_uses_frozen_evidence_without_cache(tmp_path):

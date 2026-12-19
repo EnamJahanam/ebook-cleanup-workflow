@@ -183,22 +183,50 @@ def html_preview(record, run_dir=None):
     def details(data):
         return escape(json.dumps(data, ensure_ascii=False, indent=2)) if data else ""
 
+    def check_lines(check):
+        # Every key added by the title check is read with .get, so a preview.json from before it still renders.
+        results = {"book_text": "found in book text", "ai_reading": "found in AI page reading",
+                   "not_found": "not found", "matches": "matches", "differs": "differs"}
+        lines = []
+        for field in (check or {}).get("fields", []):
+            result = results.get(field.get("status"), str(field.get("status")))
+            if field.get("status") in ("book_text", "ai_reading"):
+                result += f', page {field.get("page")}'
+            label = str(field.get("field", "")).replace("_", " ")
+            line = '{} "{}": {}'.format(label, field.get("value", ""), result)
+            lines.append(f"<li>{escape(line)}</li>")
+        return f'<ul>{"".join(lines)}</ul>' if lines else ""
+
     html_rows = []
     rendered = {r["src"]: r["pages"] for r in record["payload"].get("visual_evidence", [])}
     for row in record["rows"]:
+        evidence = row.get("evidence")
+        reading = {}
+        for entry in evidence if isinstance(evidence, list) else []:
+            if (isinstance(entry, dict) and entry.get("source") == "rendered_page" and type(entry.get("page")) is int
+                    and isinstance(entry.get("text"), str) and entry["text"].strip()):
+                reading.setdefault(entry.get("page"), []).append(entry["text"])
         images = []
         for page in rendered.get(row["src"], []):
-            href = "../pages/" + source_key(row["src"]) + "/" + quote(page["file"])
-            images.append(f'<a href="{escape(href)}">Page {escape(page["page"])}</a>')
+            href = escape("../pages/" + source_key(row["src"]) + "/" + quote(page["file"]))
+            number = escape(page["page"])
+            picture = f'<a href="{href}"><img src="{href}" alt="Page {number}" loading="lazy"></a>'
+            for text in reading.get(page["page"], []):
+                picture += f'<p>AI page reading, page {number}</p><pre>{escape(text)}</pre>'
+            images.append(f'<div class="page">{picture}</div>')
+        kind = f'<br>Type: {escape(row["type"])}' if row.get("type") else ""
+        reason = row.get("proposed", {}).get("title_reason")
+        reason = f'<p>title_reason: {escape(reason)}</p>' if reason else ""
         identifiers = ""
         if row["isbn_candidates"] or row["accepted_isbn"]:
             identifiers = (f'Candidate ISBNs {escape(", ".join(row["isbn_candidates"]) or "—")}<br>'
                            f'Accepted ISBN {escape(row["accepted_isbn"] or "—")}<br>')
         html_rows.append(
-            f'<tr><td>{escape(row["src"])}<br>{" ".join(images)}</td>'
-            f'<td>{escape(row["action"])}<br>{escape(row["reason"])}'
+            f'<tr><td>{escape(row["src"])}<br>{"".join(images)}</td>'
+            f'<td>{escape(row["action"])}{kind}<br>{escape(row["reason"])}'
             f'<br>{escape(row["keeper_src"] or "")}</td><td>{escape(row["dst"])}</td>'
-            f'<td><pre>{details(row["before"])}</pre></td><td><pre>{details(row["proposed"])}</pre></td>'
+            f'<td><pre>{details(row["before"])}</pre></td>'
+            f'<td><pre>{details(row["proposed"])}</pre>{check_lines(row.get("title_check"))}{reason}</td>'
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
@@ -214,7 +242,8 @@ def html_preview(record, run_dir=None):
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cleanup preview</title>'
         '<style>body{font:16px system-ui;margin:2rem;color:#182737}table{border-collapse:collapse}'
         'th,td{padding:.6rem;border:1px solid #b9c6d2;text-align:left;vertical-align:top}'
-        'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}</style><h1>Cleanup preview</h1>'
+        'pre{white-space:pre-wrap}code{overflow-wrap:anywhere}img{display:block;max-width:9rem;height:auto}'
+        '.page{margin-top:.5rem}</style><h1>Cleanup preview</h1>'
         f'<p>Plan <code>{escape(record["digest"])}</code></p>{roots}'
         f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
         f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'
