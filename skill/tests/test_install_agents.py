@@ -11,6 +11,26 @@ def make_agents(tmp_path):
     src.mkdir()
     (src / "pdf-auditor.md").write_text("---\nmode: subagent\n---\naudit")
     (src / "pdf-documenter.md").write_text("---\nmode: subagent\n---\ndocument")
+    (src / "pdf-reader.md").write_text("---\nmode: subagent\n---\nread")
+    return src
+
+
+def two_agent_release(tmp_path):
+    """A release from before the reader: only the auditor and the documenter."""
+    src = tmp_path / "release-two"
+    src.mkdir()
+    (src / "pdf-auditor.md").write_text("---\nmode: subagent\n---\naudit v1")
+    (src / "pdf-documenter.md").write_text("---\nmode: subagent\n---\ndocument v1")
+    return src
+
+
+def three_agent_release(tmp_path):
+    """The next release: all three agents, the first two changed so they report UPDATE."""
+    src = tmp_path / "release-three"
+    src.mkdir()
+    (src / "pdf-auditor.md").write_text("---\nmode: subagent\n---\naudit v2")
+    (src / "pdf-documenter.md").write_text("---\nmode: subagent\n---\ndocument v2")
+    (src / "pdf-reader.md").write_text("---\nmode: subagent\n---\nread v2")
     return src
 
 
@@ -32,6 +52,7 @@ def test_install_on_v2(tmp_path):
     log = install_agents(src, target, "opencode v2.4.5")
     assert (target / "pdf-auditor.md").exists()
     assert (target / "pdf-documenter.md").exists()
+    assert (target / "pdf-reader.md").exists()
     assert all(l.startswith("OK ") for l in log)
 
 
@@ -52,7 +73,7 @@ def test_dry_run_copies_nothing(tmp_path):
     log = install_agents(source, target, "opencode v2.4.5", dry_run=True)
     assert existing.read_bytes() == b"local customization"
     assert not (target / "pdf-documenter.md").exists()
-    assert [line.split()[0] for line in log] == ["CONFLICT", "INSTALL"]
+    assert [line.split()[0] for line in log] == ["CONFLICT", "INSTALL", "INSTALL"]
 
 
 def agent_hashes(target):
@@ -60,7 +81,8 @@ def agent_hashes(target):
             for path in target.iterdir() if path.is_file()}
 
 
-def test_second_agent_failure_restores_existing_set(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failing", ["pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md"])
+def test_agent_failure_restores_existing_set(tmp_path, monkeypatch, failing):
     import install_agents as installer
 
     source = make_agents(tmp_path)
@@ -73,12 +95,12 @@ def test_second_agent_failure_restores_existing_set(tmp_path, monkeypatch):
     before = agent_hashes(target)
     replace = installer.os.replace
 
-    def fail_replacing_documenter(staged, destination):
-        if destination.name == "pdf-documenter.md":
+    def fail_replacing(staged, destination):
+        if destination.name == failing:
             raise OSError("injected installation failure")
         replace(staged, destination)
 
-    monkeypatch.setattr(installer.os, "replace", fail_replacing_documenter)
+    monkeypatch.setattr(installer.os, "replace", fail_replacing)
     with pytest.raises(OSError, match="injected installation failure"):
         install_agents(source, target, "opencode v2.4.5", previous_source=previous)
     assert agent_hashes(target) == before
@@ -95,6 +117,7 @@ def test_failed_discovery_removes_new_agent_and_restores_previous(tmp_path):
 
     def failed_discovery():
         assert (target / "pdf-documenter.md").is_file()
+        assert (target / "pdf-reader.md").is_file()
         raise RuntimeError("discovery failed")
 
     with pytest.raises(RuntimeError, match="discovery failed"):
@@ -120,7 +143,7 @@ def test_previous_release_and_unchanged_agent(tmp_path):
     unchanged = target / "pdf-documenter.md"
     before = unchanged.stat().st_ino
     log = install_agents(source, target, "2.4.5", dry_run=True, previous_source=previous)
-    assert [line.split()[0] for line in log] == ["UPDATE", "UNCHANGED"]
+    assert [line.split()[0] for line in log] == ["UPDATE", "UNCHANGED", "UNCHANGED"]
     assert auditor.read_bytes() == b"old"
     install_agents(source, target, "2.4.5", previous_source=previous)
     assert agent_hashes(source) == agent_hashes(target)
@@ -169,13 +192,13 @@ def test_late_agent_edit_rolls_back_first_agent(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("discovery", ["passes", "fails"])
-@pytest.mark.parametrize("edited", ["pdf-auditor.md", "pdf-documenter.md", "deleted"])
+@pytest.mark.parametrize("edited", ["pdf-auditor.md", "pdf-documenter.md", "pdf-reader.md", "deleted"])
 def test_r04_agent_edited_during_discovery_is_kept(tmp_path, discovery, edited):
     from install_agents import AgentRollbackError
 
     source = make_agents(tmp_path)
     target = shutil.copytree(source, tmp_path / "installed")
-    (target / "pdf-auditor.md").write_bytes(b"old auditor")  # UPDATE; documenter stays UNCHANGED
+    (target / "pdf-auditor.md").write_bytes(b"old auditor")  # UPDATE; documenter and reader stay UNCHANGED
     previous = shutil.copytree(target, tmp_path / "pristine")
 
     def check():
@@ -209,3 +232,21 @@ def test_previous_source_cannot_be_active_directory(tmp_path):
     with pytest.raises(OSError, match="pristine"):
         install_agents(source, target, "2.4.5", previous_source=target)
     assert custom.read_bytes() == b"custom"
+
+
+def test_a_release_with_a_new_agent_installs_it_beside_the_updated_ones(tmp_path):
+    previous, incoming, target = two_agent_release(tmp_path), three_agent_release(tmp_path), tmp_path / "agents"
+    shutil.copytree(previous, target)  # Installed by the earlier release, which managed two agents.
+    log = install_agents(incoming, target, "2.5.1", previous_source=previous)
+    assert sorted(line.split()[1] for line in log) == ["INSTALL", "UPDATE", "UPDATE"]
+    assert (target / "pdf-reader.md").read_bytes() == (incoming / "pdf-reader.md").read_bytes()
+
+
+def test_a_failed_check_removes_the_newly_installed_agent(tmp_path):
+    previous, incoming, target = two_agent_release(tmp_path), three_agent_release(tmp_path), tmp_path / "agents"
+    shutil.copytree(previous, target)  # Installed by the earlier release, which managed two agents.
+    before = agent_hashes(target)
+    with pytest.raises(OSError, match="discovery failed"):
+        install_agents(incoming, target, "2.5.1", previous_source=previous,
+                       check=lambda: (_ for _ in ()).throw(OSError("discovery failed")))
+    assert agent_hashes(target) == before and not (target / "pdf-reader.md").exists()

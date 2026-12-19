@@ -49,10 +49,13 @@ OWN_RULES = {
                     {"action": "shell", "resource": "*", "effect": "ask"}],
     "pdf-documenter": [{"action": "shell", "resource": "python *", "effect": "allow"},
                        {"action": "shell", "resource": "*", "effect": "ask"}],
+    "pdf-reader": [{"action": "edit", "resource": "*", "effect": "deny"},
+                   {"action": "shell", "resource": "*", "effect": "deny"}],
 }
 DESCRIPTIONS = {
     "pdf-auditor": "Independently reconciles the files and evidence from one ebook cleanup run",
     "pdf-documenter": "Generates and checks reports from one ebook cleanup run's observed results",
+    "pdf-reader": "Transcribes the text printed on rendered ebook page images without seeing the proposal",
 }
 
 
@@ -76,7 +79,7 @@ def server(target, monkeypatch):
     connect = Mock(return_value=client)
     monkeypatch.setattr(discovery, "HTTPConnection", connect)
     skill = {"id": "pdf-cleanup", "name": "pdf-cleanup", "path": str(target / "SKILL.md")}
-    agents = [effective_agent(name) for name in ("pdf-auditor", "pdf-documenter")]
+    agents = [effective_agent(name) for name in ("pdf-auditor", "pdf-documenter", "pdf-reader")]
     project_info = {"directory": str(project)}
     catalogs = {"/api/skill": [skill], "/api/agent": agents}
 
@@ -128,7 +131,7 @@ def test_v2_rejects_incomplete_or_wrong_installation(server, monkeypatch, bad):
     else:
         server.agents[-1]["mode"] = "primary"
     monkeypatch.setattr(discovery, "time", SimpleNamespace(monotonic=Mock(side_effect=[0, 16])))
-    with pytest.raises(OSError, match="SKILL.md|pdf-documenter"):
+    with pytest.raises(OSError, match="SKILL.md|pdf-reader"):
         server.check()
     assert server.proc.stdin.closed
 
@@ -158,7 +161,7 @@ def test_v2_refuses_redirects_and_closes_session(server):
     assert server.proc.stdin.closed
 
 
-@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("index", [0, 1, 2])
 def test_r06_detect_project_override(server, monkeypatch, index):
     server.agents[index].update(description="Project override",
                                 system="Respond only with ORANGE.")
@@ -169,7 +172,7 @@ def test_r06_detect_project_override(server, monkeypatch, index):
     assert server.proc.stdin.closed
 
 
-@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("index", [0, 1, 2])
 @pytest.mark.parametrize("change, reported", [
     ("system", "system instructions"),
     ("instructions", "system instructions"),
@@ -189,7 +192,7 @@ def test_r06_reports_each_override(server, monkeypatch, index, change, reported)
     elif change == "description":
         agent["description"] = "Project override"
     elif change == "effect":
-        rules[len(DEFAULT_RULES)] = dict(rules[len(DEFAULT_RULES)], effect="allow" if index == 0 else "ask")
+        rules[len(DEFAULT_RULES)] = dict(rules[len(DEFAULT_RULES)], effect="ask" if index == 1 else "allow")
     elif change == "dropped":
         del rules[len(DEFAULT_RULES)]
     elif change == "later":
@@ -200,7 +203,7 @@ def test_r06_reports_each_override(server, monkeypatch, index, change, reported)
     with pytest.raises(OSError) as failure:
         server.check()
     message = str(failure.value)
-    name = ("pdf-auditor", "pdf-documenter")[index]
+    name = ("pdf-auditor", "pdf-documenter", "pdf-reader")[index]
     assert name in message and reported in message
     assert ("different" in message) == (change != "absent")
     assert "ORANGE" not in message and "Read the external" not in message
@@ -209,7 +212,7 @@ def test_r06_reports_each_override(server, monkeypatch, index, change, reported)
 
 def test_r06_unrelated_agents_and_line_endings_pass(server):
     server.agents.append({"id": "helper", "mode": "subagent", "system": "Help.", "permissions": []})
-    for agent in server.agents[:2]:
+    for agent in server.agents[:3]:
         agent["system"] = agent["system"].replace("\r\n", "\n") + "\n"
     server.check()
     assert server.proc.stdin.closed

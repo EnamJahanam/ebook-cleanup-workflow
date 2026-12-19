@@ -15,6 +15,7 @@ REQUIRED_FILES = (
     "constraints.txt",
     "agents/pdf-auditor.md",
     "agents/pdf-documenter.md",
+    "agents/pdf-reader.md",
     "references/conventions.md",
     "scripts/apply.py",
     "scripts/archive_done.py",
