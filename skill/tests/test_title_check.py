@@ -5,12 +5,13 @@ import pymupdf
 import pytest
 
 import apply
+import inventory
 import preview
 import render_pages
 from preview import html_preview
 from run_state import plan_digest
 from test_metadata_epub import CONTAINER
-from test_review_regressions import Run, call, read
+from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
                          find_run, find_words, pdf_pages_text, readings, unproven)
 
@@ -140,6 +141,9 @@ def epub_with_sections(tmp_path, bodies):
         z.writestr("META-INF/container.xml", CONTAINER)
         z.writestr("OPS/main.opf", opf)
         for n, body in enumerate(bodies, 1):
+            if isinstance(body, bytes):                      # raw bytes: no declaration is added
+                z.writestr(f"OPS/s{n}.xhtml", body)
+                continue
             whole = body.lstrip().startswith("<html")        # a whole document is written as given
             z.writestr(f"OPS/s{n}.xhtml", '<?xml version="1.0" encoding="utf-8"?>' + (body if whole else
                        f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'))
@@ -372,3 +376,71 @@ def test_epub_title_must_be_in_the_visible_text(tmp_path):
     assert problems == [f"Title not proven: {book.name}: title. Correct the row or record title_reason."]
     check, problems = preview.title_check(book.parent, dict(row, title="Emma", dst="Books/Jane Austen - Emma.epub"))
     assert problems == [] and unproven(check) == []
+
+
+# Found by the review of the fixes above.
+
+def test_magazine_words_beyond_masthead_date_and_issue_are_checked():
+    name = "T3 - Totally Made Up Special - October 2016 (UK)"
+    row = {"src": "t3.pdf", "dst": f"Magazines/{name}.pdf", "title": name, "type": "magazine"}
+    fields = statuses(check_magazine(row, [(1, "T3 October 2016")], []))
+    assert (fields["masthead"], fields["date"], fields["other_words"]) == ("book_text", "book_text", "not_found")
+    printed = [(1, "T3 October 2016"), (2, "A totally made-up special")]
+    assert statuses(check_magazine(row, printed, []))["other_words"] == "book_text"
+    plain = "RasPi - Issue 25 (2016, UK)"
+    row = {"src": "r.pdf", "dst": f"Magazines/{plain}.pdf", "title": plain, "type": "magazine"}
+    assert "other_words" not in statuses(check_magazine(row, [], []))
+
+
+def test_magazine_name_without_a_separator_keeps_date_and_country_out_of_the_masthead():
+    name = "Wired (October 2016, UK)"
+    row = {"src": "w.pdf", "dst": f"Magazines/{name}.pdf", "title": name, "type": "magazine"}
+    fields = check_magazine(row, [(1, "WIRED"), (3, "October 2016")], [])
+    assert [(f["field"], f["value"], f["status"]) for f in fields] == [
+        ("masthead", "wired", "book_text"), ("date", "October 2016", "book_text"), ("file_name", name, "matches")]
+
+
+def test_a_picture_of_a_pdf_with_no_page_count_is_ignored_not_fatal(tmp_path):
+    source, run = tmp_path / "src", tmp_path / "run"
+    source.mkdir()
+    for name in ("good.pdf", "bad.pdf"):
+        pdf(source / name, "Dune")
+    call(inventory, source, "--run-dir", run, "--output-root", tmp_path / "out", "--archive-mode", "retain")
+    call(render_pages, "--inventory", run / "inventory.json", "--source", source, "-o", run / "pages")
+    items = read(run / "inventory.json")
+    for item in items:                                       # as if inventory could not read bad.pdf
+        if item["path"] == "bad.pdf":
+            item.update(pages=None, metadata_error="damaged")
+    (run / "inventory.json").write_text(json.dumps(items), encoding="utf-8")
+    entries = [{"src": item["path"], "source_sha256": item["sha256"]} for item in items]
+    assert [record["src"] for record in preview.visual_evidence(run, entries)] == ["good.pdf"]
+
+
+def test_epub_section_without_a_declared_encoding_is_read_as_utf8(tmp_path):
+    book = epub_with_sections(tmp_path, [
+        "<html><body><p>Les Mis\u00e9rables</p><p>\u6751\u4e0a\u6625\u6a39</p></body></html>".encode("utf-8"),
+        "<html><body><p>Caf\u00e9 Society</p></body></html>".encode("utf-16")])
+    pages = epub_pages_text(book)
+    assert find_run("Les Mis\u00e9rables", pages) == 1 and find_words("\u6751\u4e0a\u6625\u6a39", pages) == 1
+    assert find_run("Caf\u00e9 Society", pages) == 2
+
+
+def test_epub_hidden_text_and_ruby_readings_are_not_book_text(tmp_path):
+    book = epub_with_sections(tmp_path, [
+        '<p hidden="hidden">Dune</p><p style="display: none">Frank Herbert</p><p>Emma</p>',
+        "<p><ruby>\u6751\u4e0a<rt>\u3080\u3089\u304b\u307f</rt></ruby>"
+        "<ruby>\u6625\u6a39<rp>(</rp><rt>\u306f\u308b\u304d</rt><rp>)</rp></ruby></p>"])
+    pages = epub_pages_text(book)
+    assert find_run("Dune", pages) is None and find_words("Frank Herbert", pages) is None
+    assert find_run("Emma", pages) == 1 and find_words("\u6751\u4e0a\u6625\u6a39", pages) == 2
+
+
+def test_a_one_character_name_proves_nothing():
+    assert find_words("\u738b", [(1, "\u738b\u56fd\u306e\u7269\u8a9e")]) is None
+
+
+def test_comic_bare_number_must_stand_on_its_own_line():
+    issue = {"src": "s.pdf", "dst": "Comics/Saga - Issue 003.pdf", "title": "Saga - Issue 003", "type": "comic"}
+    for text in ("SAGA $3.99", "SAGA Book 3", "SAGA Chapter 3", "SAGA 3 of 6"):
+        assert statuses(check_comic(issue, [(1, text)], []))["number"] == "not_found", text
+    assert statuses(check_comic(issue, [(1, "SAGA\n 03 \nImage Comics")], []))["number"] == "book_text"

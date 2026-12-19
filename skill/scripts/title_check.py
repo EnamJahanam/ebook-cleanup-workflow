@@ -48,7 +48,8 @@ def find_words(name: str, pages: list[Page]) -> int | None:
     """First page that holds every word of name longer than one character, in any order."""
     key = text_key(name)
     if _no_space_script(key):
-        return find_run(name, pages)        # no word edges to split on, so match the whole name
+        # No word edges to split on, so match the whole name. One character would match almost any page.
+        return find_run(name, pages) if len(key.replace(" ", "")) > 1 else None
     words = [word for word in key.split() if len(word) > 1]
     if not words:
         return None
@@ -135,12 +136,50 @@ def _issue_finder(issue: int):
     return find
 
 
-def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
-    """Masthead, then date and issue number where the issue name states them, authors, then the file name."""
-    title = row.get("title", "")
+def _magazine_parts(title: str) -> tuple[dict, str, list[str]]:
+    """The parsed parts, the masthead to look for, and the words of the name that nothing else accounts for.
+
+    Every word of an issue name is the masthead, the date, the issue number, the country, or one of
+    the other words, so no word of the name goes unchecked except the country."""
     parts = issue_fields(title)
-    # A name the issue parser finds no masthead in (no " - ") is checked whole, never skipped.
-    masthead = parts["masthead"] or title
+    rest = text_key(title).split()
+
+    def drop(matches) -> None:
+        for index, word in enumerate(rest):
+            if matches(word):
+                del rest[index]
+                return
+
+    for stated in (parts["masthead"] or "").split():
+        drop(lambda word: word == stated)
+    for number in (parts["year"], parts["day"], parts["issue number"]):
+        if number is not None:
+            drop(lambda word: word.isdecimal() and int(word) == number)
+    if parts["month"]:
+        drop(lambda word: word in (parts["month"], parts["month"][:3]))
+    if parts["issue number"] is not None:
+        drop(lambda word: word in ("issue", "no"))
+    if parts["region"]:
+        drop(lambda word: word == parts["region"].casefold())
+    if parts["masthead"]:
+        return parts, parts["masthead"], rest
+    # The issue parser found no masthead (a name with no " - "): what is left of the name is the masthead.
+    return parts, " ".join(rest) or title, []
+
+
+def _all_words(value: str, pages: list[Page]) -> int | None:
+    words = text_key(value).split()
+    for number, text in pages:
+        page = set(text_key(text).split())
+        if all(word in page for word in words):
+            return number
+    return None
+
+
+def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
+    """Masthead, then date and issue number where the name states them, any other words, authors, file name."""
+    title = row.get("title", "")
+    parts, masthead, rest = _magazine_parts(title)
     fields = [_field("masthead", masthead, locate(find_run, masthead, book_text, read_text))]
     if parts["year"] is not None:
         month = parts["month"]
@@ -153,6 +192,9 @@ def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> l
         issue = parts["issue number"]
         fields.append(_field("issue_number", str(issue),
                              locate(_issue_finder(issue), str(issue), book_text, read_text)))
+    if rest:
+        words = " ".join(rest)
+        fields.append(_field("other_words", words, locate(_all_words, words, book_text, read_text)))
     fields.extend(_author_fields(row, book_text, read_text))
     stem = _stem(row)
     fields.append({"field": "file_name", "value": stem,
@@ -180,14 +222,15 @@ def _comic_number_finder(series: str, kind: str | None, issue: int):
               "volume": rf"\bvol(?:ume|\.)?\s*0*{issue}\b"}
     own = re.compile(labels["volume" if kind == "volume" else "issue"], re.I)
     other = re.compile(labels["issue" if kind == "volume" else "volume"], re.I)
+    bare = re.compile(rf"(?m)^[ \t]*0*{issue}[ \t\r]*$")
 
     def find(_value, pages: list[Page]) -> int | None:
         for number, text in pages:
             if own.search(text):
                 return number
-            # A bare number beside the series name counts, unless the page labels it as the other kind.
-            bare = any(word.isdecimal() and int(word) == issue for word in text_key(text).split())
-            if bare and not other.search(text) and find_run(series, [(number, text)]) is not None:
+            # A bare number counts only alone on its own line, on a page that names the series and does not
+            # label the number as the other kind. A price, "Book 3" or "3 of 6" proves nothing.
+            if bare.search(text) and not other.search(text) and find_run(series, [(number, text)]) is not None:
                 return number
         return None
     return find
@@ -257,15 +300,34 @@ _BLOCK_TAGS = lxml.html.defs.block_tags | {"br", "section", "article", "header",
                                            "main", "figure", "figcaption"}
 
 
+_UNSEEN_TAGS = {"head", "title", "script", "style", "rt", "rp"}
+_HIDDEN_STYLE = re.compile(r"display\s*:\s*none", re.I)
+
+
+def _decoded(data: bytes) -> str | bytes:
+    # An EPUB section is UTF-8 or UTF-16. lxml reads bytes that declare no encoding as Latin-1,
+    # so decode first. Bytes that are neither are left for lxml to work out.
+    try:
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        return data
+    return re.sub(r"^\s*<\?xml[^>]*\?>", "", text)     # lxml refuses text that still declares an encoding
+
+
 def _section_text(data: bytes) -> str:
     # lxml.html, not the strict parse_xml, because real books contain sections that are not well formed.
     try:
-        root = lxml.html.fromstring(data)
-        # The head is not visible text: its <title> often only repeats the embedded metadata.
-        for element in list(root.iter("head", "title", "script", "style")):
-            if element is root:
-                return ""
-            element.drop_tree()
+        root = lxml.html.fromstring(_decoded(data))
+        # The head is not visible text: its <title> often only repeats the embedded metadata. Hidden
+        # elements are not visible either, and ruby readings (rt, rp) would split the name they annotate.
+        for element in list(root.iter()):
+            if not isinstance(element.tag, str):
+                continue
+            if (element.tag in _UNSEEN_TAGS or element.get("hidden") is not None
+                    or _HIDDEN_STYLE.search(element.get("style") or "")):
+                if element is root:
+                    return ""
+                element.drop_tree()
         for element in root.iter():
             if element.tag in _BLOCK_TAGS:      # keep one block's words apart from the next block's
                 if element.tag != "br":

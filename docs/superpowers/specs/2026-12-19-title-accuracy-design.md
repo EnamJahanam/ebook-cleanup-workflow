@@ -62,7 +62,7 @@ Today the title depends on one AI reading the pages well and on a person noticin
 
 ### 1. The title check
 
-Runs in `preview.py` for every row with `action: clean` whose source is a PDF or an EPUB. A row with `type: magazine` gets the magazine check below, and a row with `type: comic` gets the comic check. Every other row, including one with no `type` or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`.
+Runs in `preview.py` for every row with `action: clean` or `copy_only` whose source is a PDF or an EPUB. A row with `type: magazine` gets the magazine check below, and a row with `type: comic` gets the comic check. Every other row, including one with no `type` or `unknown`, is checked as a book. Nothing validates `type` today, so the preview also shows each row's `type`.
 
 **Book text.**
 - PDF: the text layer of each of the first 10 pages and the last 3 pages, page by page. The back cover and the pages just before it often carry the title, the author and the imprint.
@@ -95,6 +95,8 @@ A magazine has no title page and no author. Its proposed title is an issue name 
 - Date: found when the year and, where the name states them, the month and the day appear on one page. A month matches by its full name or its first three letters.
 - Issue number: found when the number appears on a page in an issue pattern, such as `Issue 25` or `No. 25`, by the existing `ISSUE` rule.
 - Country or region: not checked by code. It is rarely printed in a way code can trust. It stays a decision the person confirms from the cover picture.
+- Other words: any word of the name that is not the masthead, the date, the issue number or the country must be found, together with the other such words, on one page. A name the issue parser finds no masthead in, usually one with no ` - `, takes what is left after the date, issue number and country as its masthead.
+- Authors: checked as for a book, when the row has any.
 - File name: `matches` when it contains the words of the proposed title as one unbroken run.
 
 The results, the `title_reason` rule and the place the result is kept are the same as for a book. A masthead is usually artwork, so the usual proof for it will be an AI reading of the cover, labelled as such. The contents or imprint page normally prints the date and issue number as real text.
@@ -117,7 +119,7 @@ The proposed title is the same text as the file name, without folder and extensi
 **The check.** The parts are taken from the proposed title, so the name and the check cannot drift apart. Each is checked against the first 10 and last 3 pages plus AI page readings.
 
 - Series name: found when its words appear as one unbroken run on a single page.
-- Issue or volume number: found when it appears in a pattern such as `#12`, `No. 12`, `Issue 12`, `Vol. 3` or `Volume 3`, or stands alone as a whole number on a page where the series name is also found. Covers often print only the bare number. Leading zeros do not matter.
+- Issue or volume number: found when it appears in a pattern such as `#12`, `No. 12`, `Issue 12`, `Vol. 3` or `Volume 3`, or stands alone on its own line on a page where the series name is also found. Covers often print only the bare number. A number labelled as the other kind does not count: `Vol. 3` does not prove issue 3. Leading zeros do not matter.
 - Year: found when it appears on a page. The small print with the publisher and date is usually on the first or the last page.
 - File name: `matches` when it contains the words of the proposed title as one unbroken run.
 
@@ -150,7 +152,7 @@ The existing binding of cited pages already ties this to the exact picture, so a
 - Each rendered page of a row is shown as a small picture that opens the full image, in place of the text link. Pictures load lazily, so a large library still opens.
 - Under the proposal: one line per checked field with its result and page, then `title_reason` when there is one.
 - An AI page reading is shown as text beside its picture.
-- Every `clean` PDF row, book or magazine, needs at least one rendered page. Without one, preview reports a conflict. EPUB and Kindle rows are not rendered today and are exempt.
+- Every `clean` or `copy_only` PDF row, whatever its type, needs at least one rendered page. A picture of a PDF whose page count inventory could not read is ignored. Without one, preview reports a conflict. EPUB and Kindle rows are not rendered today and are exempt.
 - To make that rule practical for a large library, `render_pages.py` gains a batch mode that renders page 1 of every PDF in the run's inventory. This is my call: without it, the AI would run one command per book.
 
 ### 4. Catalogue search by title and author
@@ -182,7 +184,7 @@ Side effect, stated plainly: back pages often advertise other books. A second IS
 
 - The check looks at the first 10 and last 3 PDF pages, and the first 5 and last 3 EPUB spine documents.
 - The ISBN scan also reads the last 3 PDF pages, and the rule for several ISBNs in one book stays as it is.
-- Every clean PDF or EPUB row is checked: as a magazine when labelled one, otherwise as a book. The preview shows the label.
+- Every clean or copy_only PDF or EPUB row is checked: as a magazine or comic when labelled one, otherwise as a book. The preview shows the label.
 - A magazine's country or region is not checked by code.
 - Comic names follow the three forms shown, with padded numbers, and the first draft does not detect comics.
 - CBZ and CBR are a separate project after this one.

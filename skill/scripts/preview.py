@@ -22,6 +22,8 @@ from title_check import check_row, epub_pages_text, is_checked, pdf_pages_text, 
 
 def visual_evidence(directory, entries):
     root = library_path(directory, "pages")
+    inventory = load_json(directory / "inventory.json")
+    counted = {item["path"].replace("\\", "/") for item in inventory if item.get("pages")}
     records = []
     for row in sorted(entries, key=lambda item: item["src"]):
         if not row["src"].lower().endswith(".pdf"):
@@ -29,11 +31,15 @@ def visual_evidence(directory, entries):
         path = render_record_path(root, row["src"])
         if not path.exists():
             continue
+        if row["src"] not in counted:
+            # Inventory could not read this PDF's pages, so no picture of it can be validated.
+            # Ignoring it keeps one stray render from rejecting every other picture.
+            continue
         record = load_json(path)
         if not isinstance(record, dict) or record.get("src") != row["src"]:
             raise ValueError(f"rendered source mismatch: {path}")
         records.append({k: record.get(k) for k in ("src", "source_sha256", "settings", "pages")})
-    validate_descriptors(records, entries, load_json(directory / "inventory.json"))
+    validate_descriptors(records, entries, inventory)
     for record in records:
         folder = render_record_path(root, record["src"]).parent
         record["pages"].sort(key=lambda page: page["page"])
