@@ -195,7 +195,7 @@ def test_missing_cited_image_prevents_preview_and_omits_link(tmp_path):
     from common import save_json
     from test_review_regressions import Run, call, read
 
-    run = Run(tmp_path, "citation", "retain")
+    run = Run(tmp_path, "citation", "retain", render=False)
     run.row["evidence"].append({"source": "rendered_page", "page": 1})
     save_json([run.row], run.man)
     call(preview, "--run-dir", run.run, expect=1)

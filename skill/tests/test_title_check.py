@@ -255,3 +255,11 @@ def test_a_changed_title_check_invalidates_the_approval(tmp_path):
     approval["payload"]["title_checks"][0]["fields"][0]["status"] = "ai_reading"
     (run.run / "approved.json").write_text(json.dumps(approval), encoding="utf-8")
     assert "plan changed" in call(apply, run.man, expect=None)[1]
+
+
+def test_a_cleaned_pdf_without_a_picture_blocks_the_preview(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author", render=False)
+    record, _ = previewed(run, expect=1)
+    assert f"No page picture: {run.row['src']}. Render a page before approval." in record["conflicts"]
+    call(render_pages, "--inventory", run.inv, "--source", run.src.parent, "-o", run.run / "pages")
+    assert not previewed(run)[0]["conflicts"]

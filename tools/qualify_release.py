@@ -49,6 +49,7 @@ def _check_workflow(candidate: Path, working: Path, env: dict[str, str]) -> None
     row = {"src": original.name, "dst": "Books/Author - Qualified.pdf", "action": "clean",
            "title": "Qualified", "author": "Author"}
     manifest.write_text(json.dumps([row]), encoding="utf-8")
+    cli("render_pages", "--inventory", run / "inventory.json", "--source", source, "-o", run / "pages")
     cli("preview", "--run-dir", run)
     digest = json.loads((run / "preview.json").read_text(encoding="utf-8")).get("digest")
     if not digest:

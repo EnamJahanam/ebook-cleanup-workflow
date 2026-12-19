@@ -34,7 +34,7 @@ def pdf(path, title="Title", body=None, tags=""):
 
 
 class Run:
-    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None):
+    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None, render=True):
         self.base = root / name
         src, output, done, self.run = [self.base / i for i in ("Input", "Output", "Done", "Run")]
         src.mkdir(parents=True)
@@ -46,6 +46,9 @@ class Run:
         self.rep = self.run / "verify_report.json"
         self.audit = self.run / "audit.json"
         call(inventory, src, "--run-dir", self.run, "--output-root", output, "--done", done, "--archive-mode", mode)
+        if render:
+            # Every cleaned PDF needs a page picture before approval.
+            call(render_pages, "--inventory", self.inv, "--source", src, "-o", self.run / "pages")
         call(build_manifest, self.inv, "-o", self.man)
         self.row = read(self.man)[0]
         self.dst = output / self.row["dst"]
@@ -168,6 +171,7 @@ def test_f06_archive_parent(tmp_path, late):
     man, rep = run / "manifest.json", run / "verify_report.json"
     call(inventory, src, "--run-dir", run, "--output-root", out, "--done", done)
     call(build_manifest, run / "inventory.json", "-o", man)
+    call(render_pages, "--inventory", run / "inventory.json", "--source", src, "-o", run / "pages")
     if late:
         call(preview, "--run-dir", run)
         call(preview, "--run-dir", run, "--approve", read(run / "preview.json")["digest"])

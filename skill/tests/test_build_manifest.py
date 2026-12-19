@@ -331,7 +331,7 @@ def test_r12_reasoned_isbn_still_needs_its_cited_page(tmp_path):
     import preview
     from render_pages import render_pages
     from test_review_regressions import Run, call, read
-    r = Run(tmp_path, "cited", "retain")
+    r = Run(tmp_path, "cited", "retain", render=False)
     rows = read(r.man)
     rows[0].update(isbn=ISBN, isbn_reason="Copyright page shows this ISBN.")
     rows[0]["evidence"].append({"source": "rendered_page", "page": 1})

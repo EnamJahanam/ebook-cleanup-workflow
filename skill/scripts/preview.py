@@ -159,6 +159,10 @@ def preview(directory, config, manifest):
                             "source_sha256": row["source_sha256"]})
     if config["schema_version"] == 2:
         payload["title_checks"] = title_checks
+        pictured = {record["src"] for record in payload["visual_evidence"]}
+        conflicts.extend(f"No page picture: {row['src']}. Render a page before approval." for row in entries
+                         if row["action"] == "clean" and row["src"].lower().endswith(".pdf")
+                         and row["src"] not in pictured)
     try:
         check_collisions(archive_paths)
     except ValueError as exc:
