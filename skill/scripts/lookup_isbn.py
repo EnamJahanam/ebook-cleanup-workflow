@@ -203,9 +203,88 @@ def lookup_isbn(value: str, fetch=_http_get_json, cache: dict | None = None, *,
     return dict(result, attempts=attempts)
 
 
+GOOGLEBOOKS_SEARCH = "https://www.googleapis.com/books/v1/volumes?"
+OPENLIBRARY_SEARCH = "https://openlibrary.org/search.json?"
+_TITLE_PRIORITY = {"unavailable": 0, "timeout": 1, "no_match": 2, "contradiction": 3, "confirmed": 4}
+
+
+def compare_title(record: dict, title: str, authors: list[str]) -> str:
+    """Return confirmed, contradiction or no_match for one catalogue record."""
+    wanted = {text_key(title), text_key(title.partition(": ")[0])} - {""}
+    found = {text_key(record.get("title") or ""), text_key(record.get("main_title") or "")} - {""}
+    if not wanted & found:
+        return "no_match"
+    return "confirmed" if _author_keys(authors) == _author_keys(record.get("authors")) else "contradiction"
+
+
+def _openlibrary_records(data: dict) -> list[dict]:
+    records = []
+    for doc in data.get("docs") or []:
+        main_title = doc.get("title") or ""
+        subtitle = doc.get("subtitle")
+        key = doc.get("key") or ""
+        if re.fullmatch(r"OL\d+W", key):
+            key = f"/works/{key}"
+        records.append({"title": f"{main_title}: {subtitle}" if main_title and subtitle else main_title,
+                        "main_title": main_title, "authors": doc.get("author_name") or [],
+                        "source": "openlibrary",
+                        "url": (f"https://openlibrary.org{key}"
+                                if re.fullmatch(r"/(?:works|books)/OL\d+[WM]", key) else None)})
+    return records
+
+
+def search_title(title: str, authors: list[str], fetch=_http_get_json) -> dict:
+    """Search Google Books, then Open Library, for a record agreeing on title and authors."""
+    first = (authors or [""])[0]
+    google_url = GOOGLEBOOKS_SEARCH + urllib.parse.urlencode({
+        "q": f'intitle:"{title.replace(chr(34), "")}" inauthor:"{first.replace(chr(34), "")}"',
+        "maxResults": 5})
+    openlibrary_url = OPENLIBRARY_SEARCH + urllib.parse.urlencode({
+        "title": title, "author": first, "fields": "key,title,subtitle,author_name", "limit": 5})
+    attempts, best = [], None
+    for source, url, parse in (("googlebooks", google_url, _google_records),
+                               ("openlibrary", openlibrary_url, _openlibrary_records)):
+        if best is not None and best["status"] == "confirmed":
+            break
+        try:
+            records = parse(fetch(url))
+        except Exception as exc:
+            failure = _failure(source, "", url, exc)
+            candidates = [{"source": source, "url": url, "status": failure["status"],
+                           "reason": failure["reason"]}]
+        else:
+            candidates = [dict(record, status=compare_title(record, title, authors),
+                               url=record.get("url") or url) for record in records]
+            candidates = candidates or [{"source": source, "url": url, "status": "no_match",
+                                         "reason": "Provider returned no record"}]
+        provider_best = max(candidates, key=lambda candidate: _TITLE_PRIORITY[candidate["status"]])
+        attempts.append({"source": source, "url": url, "status": provider_best["status"]})
+        if best is None or _TITLE_PRIORITY[provider_best["status"]] > _TITLE_PRIORITY[best["status"]]:
+            best = provider_best
+    matched = best["status"] in {"confirmed", "contradiction"}
+    return {"kind": "title_lookup", "status": best["status"], "title": title, "authors": list(authors),
+            "source": best["source"], "url": best["url"],
+            "matched_title": best.get("title") if matched else None,
+            "matched_authors": list(best.get("authors") or []) if matched else None,
+            "attempts": attempts}
+
+
+def _search_main(args) -> int:
+    """Run one title search and save its result object."""
+    output = args.output.resolve()
+    if output.suffix.lower() != ".json":
+        raise ValueError("choose a .json path for the search result")
+    result = search_title(args.title, args.author)
+    save_json(result, output)
+    announce(f"{args.title}: {result['status']} - {result['matched_title'] or result['source']}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("isbns", nargs="+")
+    ap.add_argument("isbns", nargs="*")
+    ap.add_argument("--search", action="store_true",
+                    help="search the catalogues by --title and --author instead of looking up ISBNs")
     ap.add_argument("-o", "--output", type=Path, default=Path("lookups.json"))
     ap.add_argument("--cache", type=Path, default=None)
     ap.add_argument("--title", help="curated title printed on the document")
@@ -213,6 +292,16 @@ def main(argv=None) -> int:
     ap.add_argument("--edition", help="curated edition printed on the document")
     args = ap.parse_args(argv)
     try:
+        if args.search:
+            if args.isbns:
+                raise ValueError("--search takes no ISBN")
+            if not (args.title and args.title.strip()) or not [a for a in args.author or [] if a.strip()]:
+                raise ValueError("--search needs --title and at least one --author")
+            if args.cache or args.edition:
+                raise ValueError("--search takes no --cache or --edition")
+            return _search_main(args)
+        if not args.isbns:
+            raise ValueError("give at least one ISBN, or use --search")
         output = args.output.resolve()
         cache_path = args.cache.resolve() if args.cache else None
         if (output.suffix.lower() != ".json" or cache_path == output
