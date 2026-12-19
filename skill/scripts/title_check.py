@@ -6,13 +6,20 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from pathlib import PurePosixPath
+import zipfile
+from pathlib import Path, PurePosixPath
+
+import lxml.html
+import pymupdf
 
 from build_manifest import ISSUE, issue_fields
-from common import text_key
+from common import edge_positions, text_key
+from epub_package import EpubPackage
 from metadata import split_creators
 
 Page = tuple[int, str]
+
+PDF_FIRST, PDF_LAST, EPUB_FIRST, EPUB_LAST = 10, 3, 5, 3
 
 NO_SPACE_SCRIPTS = ("CJK", "HIRAGANA", "KATAKANA", "THAI")
 
@@ -216,3 +223,44 @@ def unproven(check: dict) -> list[str]:
     """A label for each field that is not found, or a file name that differs."""
     return [f"author {field['value']}" if field["field"] == "author" else field["field"]
             for field in check["fields"] if field["status"] in ("not_found", "differs")]
+
+
+def pdf_pages_text(path: Path) -> list[Page]:
+    """The text layer of the first PDF_FIRST and last PDF_LAST pages, each page once."""
+    with pymupdf.open(path) as doc:
+        if doc.needs_pass:
+            raise ValueError("PDF is password protected")
+        return [(n, doc[n - 1].get_text()) for n in edge_positions(doc.page_count, PDF_FIRST, PDF_LAST)]
+
+
+def _section_text(data: bytes) -> str:
+    # lxml.html, not the strict parse_xml, because real books contain sections that are not well formed.
+    try:
+        root = lxml.html.fromstring(data)
+        for element in list(root.iter("script", "style")):
+            element.drop_tree()
+        return root.text_content()
+    except Exception:
+        return ""
+
+
+def epub_pages_text(path: Path, rootfile: str | None = None) -> list[Page]:
+    """The visible text of the first EPUB_FIRST and last EPUB_LAST spine documents, each once."""
+    with zipfile.ZipFile(path) as archive:
+        package = EpubPackage(archive, rootfile)
+        return [(n, _section_text(archive.read(package.spine[n - 1])))
+                for n in edge_positions(len(package.spine), EPUB_FIRST, EPUB_LAST)]
+
+
+def readings(row: dict) -> list[Page]:
+    """AI readings of rendered pages cited in the row's evidence. A blank reading is ignored."""
+    pages = []
+    for entry in row.get("evidence", ()):
+        if entry.get("source") != "rendered_page" or "text" not in entry:
+            continue
+        text = entry["text"]
+        if not isinstance(text, str):
+            raise ValueError(f"page reading must be text: {row['src']} page {entry.get('page')}")
+        if text.strip():
+            pages.append((entry["page"], text))
+    return pages
