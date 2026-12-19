@@ -46,7 +46,7 @@ def test_labeled_identifier_formats_allow_print_edition_qualifiers():
 def test_scan_pdf_limits_pages_and_binds_evidence_to_source(tmp_path):
     path = tmp_path / "sample.pdf"
     with pymupdf.open() as doc:
-        for text in ("Copyright", "eISBN 9783945749401", "ISBN 9780486248981"):
+        for text in ("Copyright", "eISBN 9783945749401", "ISBN 9780486248981", "", "", ""):
             doc.new_page().insert_text((72, 72), text)
         doc.save(path)
     found = scan_pdf(path, 2)
@@ -54,7 +54,7 @@ def test_scan_pdf_limits_pages_and_binds_evidence_to_source(tmp_path):
     assert found["evidence"][0]["page"] == 2
     assert found["evidence"][0]["source_sha256"] == found["source_sha256"]
     assert found["evidence"][0]["label"] == "eISBN"
-    assert found["pages_inspected"] == 2 and found["truncated"]
+    assert found["pages_inspected"] == 5 and found["truncated"]
     assert scan_pdf(path, 2, expected_sha256=found["source_sha256"]) == found
     with pytest.raises(ValueError, match="changed since inventory"):
         scan_pdf(path, 2, expected_sha256="0" * 64)
@@ -64,3 +64,28 @@ def test_context_is_local_and_bounded():
     text = "outside\n" + "a" * 500 + "\nISBN 9780486248981\n" + "b" * 500 + "\noutside"
     finding, = extract_ids(text, with_evidence=True)["evidence"]
     assert finding["context"] == "a" * 240 + " ISBN 9780486248981 " + "b" * 240
+
+
+def pdf_with_text(tmp_path, pages, text):
+    """A PDF of the given page count, with text on the 1-based pages named in text."""
+    path = tmp_path / "book.pdf"
+    with pymupdf.open() as doc:
+        for number in range(1, pages + 1):
+            doc.new_page().insert_text((72, 72), text.get(number, f"Page {number}"))
+        doc.save(path)
+    return path
+
+
+def test_back_cover_isbn_is_found_in_a_long_book(tmp_path):
+    result = scan_pdf(pdf_with_text(tmp_path, pages=60, text={60: "ISBN 978-0-486-24898-1"}))
+    assert [(e["value"], e["page"]) for e in result["evidence"] if e["kind"] == "isbn"] == [("9780486248981", 60)]
+    assert result["pages_inspected"] == 43 and result["truncated"] is True
+
+
+def test_middle_pages_stay_unread(tmp_path):
+    assert scan_pdf(pdf_with_text(tmp_path, pages=60, text={50: "ISBN 978-0-486-24898-1"}))["evidence"] == []
+
+
+def test_short_book_pages_are_read_once(tmp_path):
+    result = scan_pdf(pdf_with_text(tmp_path, pages=30, text={30: "ISBN 978-0-486-24898-1"}))
+    assert len(result["evidence"]) == 1 and result["pages_inspected"] == 30 and result["truncated"] is False
