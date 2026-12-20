@@ -33,7 +33,7 @@ def visual_evidence(directory, entries):
         if not path.exists():
             continue
         if row["src"] not in counted:
-            # Inventory could not read this PDF's pages, so no picture of it can be validated.
+            # Inventory could not read this PDF's or comic archive's pages, so no picture of it can be validated.
             # Ignoring it keeps one stray render from rejecting every other picture.
             continue
         record = load_json(path)

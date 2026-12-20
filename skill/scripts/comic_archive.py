@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import zipfile
 from pathlib import Path, PureWindowsPath
 
@@ -17,6 +18,8 @@ MAX_ENTRIES = 10_000
 MAX_TAG_BYTES = 5_000_000
 EARLIEST = (1980, 1, 1, 0, 0, 0)
 NEED_PROGRAM = "Install 7-Zip with RAR support or unrar."
+# The methods that every supported Python's zipfile reads.
+READABLE_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)
 
 _looked_for_seven_zip = False
 
@@ -102,9 +105,23 @@ def _is_page(name: str) -> bool:
 
 
 def _safe(name: str, info, container: str) -> bool:
+    # zipfile cuts filename at the first NUL, so a zip's NUL is looked for in orig_filename.
     return not (name == "" or name.startswith("/") or "\0" in name or ".." in name.split("/")
                 or PureWindowsPath(name).anchor or "\\" in name
-                or (container == "zip" and "\\" in info.orig_filename))
+                or (container == "zip" and ("\\" in info.orig_filename or "\0" in info.orig_filename)))
+
+
+def _unicode_path_field(extra: bytes) -> bool:
+    """Whether zip extra data holds an Info-ZIP Unicode Path record (0x7075). Data that cannot be
+    walked as (id, size, data) records counts as holding none."""
+    while len(extra) >= 4:
+        kind, size = struct.unpack("<HH", extra[:4])
+        if 4 + size > len(extra):
+            return False
+        if kind == 0x7075:
+            return True
+        extra = extra[4 + size:]
+    return False
 
 
 def _check(archive: ComicArchive) -> None:
@@ -116,12 +133,14 @@ def _check(archive: ComicArchive) -> None:
         raise NotUsable(f"has more than {MAX_ENTRIES} entries")
     for info in infos:
         if not _safe(info.filename, info, archive.container):
-            raise NotUsable(f"entry name is not a safe relative path: {info.filename!r}")
+            shown = info.orig_filename if zipped and "\0" in info.orig_filename else info.filename
+            raise NotUsable(f"entry name is not a safe relative path: {shown!r}")
     for info in infos:
         # rarfile turns a RAR name it cannot decode into U+FFFD, or a RAR3 name without the Unicode
-        # flag into a guess, so writing either back would rename the entry.
+        # flag into a guess, so writing either back would rename the entry. A zip Unicode Path field
+        # is applied by some Python versions and readers and ignored by others.
         if zipped:
-            unmarked = not info.filename.isascii() and not info.flag_bits & 0x800
+            unmarked = not info.flag_bits & 0x800 and (not info.filename.isascii() or _unicode_path_field(info.extra))
         else:
             unmarked = "\ufffd" in info.filename or (
                 isinstance(info, rarfile.Rar3Info) and not info.orig_filename.isascii()
@@ -133,6 +152,11 @@ def _check(archive: ComicArchive) -> None:
         if name in seen:
             raise NotUsable(f"two entries share the name {name!r}")
         seen.add(name)
+    for info in infos:
+        if info.filename.endswith("/") and info.file_size > 0:
+            raise NotUsable(f"folder entry holds data: {info.filename!r}")
+        if zipped and info.compress_type not in READABLE_METHODS:
+            raise NotUsable(f"entry uses a compression method this tool cannot read: {info.filename!r}")
     if not zipped:
         for info in infos:
             if info.is_symlink():

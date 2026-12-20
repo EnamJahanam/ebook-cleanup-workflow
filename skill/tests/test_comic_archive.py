@@ -1,4 +1,4 @@
-import io, os, struct, zipfile, zlib
+import io, os, re, struct, zipfile, zlib
 from pathlib import Path
 
 import pytest
@@ -60,6 +60,7 @@ def no_tool(*args, **kwargs):
 
 def rar_program():
     """Skip when this device has no working RAR program. The test devices must have one."""
+    comic_archive._find_seven_zip()
     try:
         with rarfile.RarFile(FIXTURES / "rar5-quick-open.rar") as archive:
             archive.read("stest1.txt")
@@ -133,6 +134,14 @@ def _zip_case(tmp_path, kind):
         path.write_bytes(bytes(raw))
     elif kind == "two tags":
         cbz(path, [("p1.png", page), ("ComicInfo.xml", b"<ComicInfo/>"), ("comicinfo.xml", b"<ComicInfo/>")])
+    elif kind == "folder data":
+        path.write_bytes(cbz(path, [("p1.png", page), ("extrasX", b"e" * 37)]).read_bytes().replace(b"extrasX", b"extras/"))
+    elif kind == "zstd":
+        # 93 is Zstandard, which Python 3.14 reads and Python 3.10 does not.
+        raw = bytearray(cbz(path, [("p1.png", page)]).read_bytes())
+        struct.pack_into("<H", raw, raw.index(b"PK\x03\x04") + 8, 93)
+        struct.pack_into("<H", raw, raw.index(b"PK\x01\x02") + 10, 93)
+        path.write_bytes(bytes(raw))
     return path
 
 
@@ -142,10 +151,41 @@ def _zip_case(tmp_path, kind):
     ("../p1.png", "entry name is not a safe relative path"), ("/p1.png", "entry name is not a safe relative path"),
     ("a\\p1.png", "entry name is not a safe relative path"),
     ("code page", "entry name is not ASCII and not marked UTF-8"), ("password", "is password protected"),
-    ("two tags", "has more than one ComicInfo.xml at the top level")])
+    ("two tags", "has more than one ComicInfo.xml at the top level"),
+    ("folder data", "folder entry holds data: 'extras/'"),
+    ("zstd", "entry uses a compression method this tool cannot read: 'p1.png'")])
 def test_a_zip_that_is_not_usable(tmp_path, kind, reason):
     with pytest.raises(NotUsable, match=reason.replace(".", r"\.")):
         open_archive(_zip_case(tmp_path, kind))
+
+
+def test_a_nul_in_a_zip_name_is_not_usable(tmp_path):
+    # zipfile cuts a name at its first NUL, so this entry would be written back as "no".
+    path = cbz(tmp_path / "a.cbz", [("p1.png", picture()), ("noXes.txt", b"n")])
+    path.write_bytes(path.read_bytes().replace(b"noXes.txt", b"no\0es.txt"))
+    with pytest.raises(NotUsable, match=re.escape("entry name is not a safe relative path: 'no\\x00es.txt'")):
+        open_archive(path)
+
+
+# Deliberate hand-roll: the test needs the exact bytes of an Info-ZIP Unicode Path extra field (0x7075)
+# in both headers, whatever the running Python's zipfile does with extra fields when it writes.
+def _unicode_path_zip(path, name_crc):
+    name, data, unicode_name = b"pagina1.png", picture(), "p\u00e1gina1.png".encode()
+    extra = struct.pack("<HHBI", 0x7075, 5 + len(unicode_name), 1, name_crc) + unicode_name
+    fields = (0, 0, 0, 0x21, zlib.crc32(data), len(data), len(data), len(name), len(extra))
+    local = struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, *fields) + name + extra
+    central = struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 20, 20, *fields, 0, 0, 0, 0, 0) + name + extra
+    end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + len(data), 0)
+    path.write_bytes(local + data + central + end)
+    return path
+
+
+# Python 3.14 applies a matching field and so sees a name that is not ASCII. Python 3.10 ignores the
+# field, and so does every Python when the field's name check does not match. Other readers may apply it.
+@pytest.mark.parametrize("name_crc", [zlib.crc32(b"pagina1.png"), 0])
+def test_a_unicode_path_extra_field_is_not_usable(tmp_path, name_crc):
+    with pytest.raises(NotUsable, match="entry name is not ASCII and not marked UTF-8"):
+        open_archive(_unicode_path_zip(tmp_path / "a.cbz", name_crc))
 
 
 def test_limits_on_entries_and_on_the_tag_file(tmp_path, monkeypatch):
