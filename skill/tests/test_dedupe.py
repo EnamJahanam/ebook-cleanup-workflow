@@ -131,3 +131,9 @@ def test_r08_pdf_author_boundaries_prevent_false_title_matches():
     result = find_duplicates(inventory, manifest)
     assert not result["near_duplicates"]
     assert result["conflicts"][0]["conflicting_fields"] == ["author"]
+
+
+def test_identical_comic_archives_are_exact_duplicates():
+    item = {"ext": ".cbz", "sha256": "b" * 64, "md5": "c" * 32, "pages": 3, "size": 10, "meta": {}, "epub_meta": {}}
+    result = find_duplicates([dict(item, path="a.cbz"), dict(item, path="copy/a.cbz")])
+    assert result["exact_duplicates"] == [["a.cbz", "copy/a.cbz"]]
