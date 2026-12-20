@@ -13,7 +13,7 @@ from run_state import plan_digest
 from test_metadata_epub import CONTAINER
 from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
-                         find_run, find_words, pdf_pages_text, readings, unproven)
+                         find_run, find_words, is_checked, pdf_pages_text, readings, unproven)
 
 COVER = [(1, "cover"), (2, "THE ART OF\nElectronics\nThird Edition\nPaul Horowitz")]
 
@@ -444,3 +444,13 @@ def test_comic_bare_number_must_stand_on_its_own_line():
     for text in ("SAGA $3.99", "SAGA Book 3", "SAGA Chapter 3", "SAGA 3 of 6"):
         assert statuses(check_comic(issue, [(1, text)], []))["number"] == "not_found", text
     assert statuses(check_comic(issue, [(1, "SAGA\n 03 \nImage Comics")], []))["number"] == "book_text"
+
+
+def test_a_comic_archive_is_checked_from_its_readings_without_opening_it(tmp_path):
+    row = {"src": "Saga.cbz", "dst": "Comics/Saga (2016).cbz", "title": "Saga (2016)", "type": "comic",
+           "action": "clean", "evidence": [{"source": "rendered_page", "page": 1, "text": "SAGA\n2016"}]}
+    assert is_checked(row) and is_checked(dict(row, src="Saga.CBR", action="copy_only"))
+    assert not is_checked(dict(row, action="review"))
+    check, problems = preview.title_check(tmp_path, row)          # Saga.cbz does not exist: it is not opened
+    assert problems == [] and statuses(check["fields"]) == {"series": "ai_reading", "year": "ai_reading",
+                                                           "file_name": "matches"}

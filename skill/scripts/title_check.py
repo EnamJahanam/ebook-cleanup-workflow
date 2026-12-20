@@ -14,7 +14,7 @@ import lxml.html.defs
 import pymupdf
 
 from build_manifest import ISSUE, issue_fields
-from common import edge_positions, text_key
+from common import COMIC_FORMATS, edge_positions, text_key
 from epub_package import EpubPackage
 from metadata import split_creators
 
@@ -268,13 +268,13 @@ CHECKS = {"magazine": check_magazine, "comic": check_comic}
 
 
 def is_checked(row: dict) -> bool:
-    """Whether the row gets a title check: a PDF or EPUB that is cleaned or copied to a new name."""
+    """Whether the row gets a title check: a PDF, EPUB or comic archive that is cleaned or copied to a new name."""
     return (row.get("action") in ("clean", "copy_only")
-            and str(row.get("src", "")).lower().endswith((".pdf", ".epub")))
+            and str(row.get("src", "")).lower().endswith((".pdf", ".epub", *COMIC_FORMATS)))
 
 
 def check_row(row: dict, book_text: list[Page], read_text: list[Page]) -> dict | None:
-    """The title check for one clean or copy_only PDF or EPUB row, or None for any other row."""
+    """The title check for one clean or copy_only PDF, EPUB or comic archive row, or None for any other row."""
     if not is_checked(row):
         return None
     kind = row.get("type") if isinstance(row.get("type"), str) and row.get("type") in CHECKS else "book"

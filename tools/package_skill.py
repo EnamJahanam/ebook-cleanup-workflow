@@ -60,6 +60,7 @@ REQUIRED_FILES = (
     "tests/test_cli.py",
     "tests/test_comic_archive.py",
     "tests/test_comic_info.py",
+    "tests/test_comic_run.py",
     "tests/test_common.py",
     "tests/test_dedupe.py",
     "tests/test_end_to_end.py",

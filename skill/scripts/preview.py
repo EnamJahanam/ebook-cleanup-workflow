@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from common import announce, load_json, save_json, sha256_file
+from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
 from metadata import keyword_changes, proposed_keywords, read_pdf_stores
 from preflight import library_path, checked_target, check_collisions
 from archive_metadata import capture_mtime
@@ -26,7 +26,7 @@ def visual_evidence(directory, entries):
     counted = {item["path"].replace("\\", "/") for item in inventory if item.get("pages")}
     records = []
     for row in sorted(entries, key=lambda item: item["src"]):
-        if not row["src"].lower().endswith(".pdf"):
+        if not row["src"].lower().endswith((".pdf", *COMIC_FORMATS)):
             continue
         path = render_record_path(root, row["src"])
         if not path.exists():
@@ -66,9 +66,12 @@ def title_check(source, row):
     except Exception as exc:
         return None, [unreadable.format(src, exc)]
     try:
-        path = library_path(source, src)
-        book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
-                     else epub_pages_text(path, row.get("epub_rootfile")))
+        if src.lower().endswith(tuple(COMIC_FORMATS)):
+            book_text = []          # a comic archive has no text layer: only the page readings count
+        else:
+            path = library_path(source, src)
+            book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
+                         else epub_pages_text(path, row.get("epub_rootfile")))
         check = check_row(row, book_text, read_text)
         missing = unproven(check)
     except Exception as exc:
@@ -167,7 +170,7 @@ def preview(directory, config, manifest):
         payload["title_checks"] = title_checks
         pictured = {record["src"] for record in payload["visual_evidence"]}
         conflicts.extend(f"No page picture: {row['src']}. Render a page before approval." for row in entries
-                         if is_checked(row) and row["src"].lower().endswith(".pdf")
+                         if is_checked(row) and row["src"].lower().endswith((".pdf", *COMIC_FORMATS))
                          and row["src"] not in pictured)
     try:
         check_collisions(archive_paths)
