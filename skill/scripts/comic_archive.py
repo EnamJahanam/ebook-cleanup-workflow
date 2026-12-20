@@ -147,6 +147,8 @@ def _check(archive: ComicArchive) -> None:
                 and not info.flags & rarfile.RAR_FILE_UNICODE)
         if unmarked:
             raise NotUsable(f"entry name is not ASCII and not marked UTF-8: {info.filename!r}")
+        if zipped and _unicode_path_field(info.extra):
+            raise NotUsable(f"entry name has a second, Unicode form that readers apply differently: {info.filename!r}")
     seen = set()
     for name in archive.names:
         if name in seen:

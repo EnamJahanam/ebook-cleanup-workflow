@@ -169,10 +169,10 @@ def test_a_nul_in_a_zip_name_is_not_usable(tmp_path):
 
 # Deliberate hand-roll: the test needs the exact bytes of an Info-ZIP Unicode Path extra field (0x7075)
 # in both headers, whatever the running Python's zipfile does with extra fields when it writes.
-def _unicode_path_zip(path, name_crc):
+def _unicode_path_zip(path, name_crc, flags=0):
     name, data, unicode_name = b"pagina1.png", picture(), "p\u00e1gina1.png".encode()
     extra = struct.pack("<HHBI", 0x7075, 5 + len(unicode_name), 1, name_crc) + unicode_name
-    fields = (0, 0, 0, 0x21, zlib.crc32(data), len(data), len(data), len(name), len(extra))
+    fields = (flags, 0, 0, 0x21, zlib.crc32(data), len(data), len(data), len(name), len(extra))
     local = struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, *fields) + name + extra
     central = struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 20, 20, *fields, 0, 0, 0, 0, 0) + name + extra
     end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + len(data), 0)
@@ -186,6 +186,13 @@ def _unicode_path_zip(path, name_crc):
 def test_a_unicode_path_extra_field_is_not_usable(tmp_path, name_crc):
     with pytest.raises(NotUsable, match="entry name is not ASCII and not marked UTF-8"):
         open_archive(_unicode_path_zip(tmp_path / "a.cbz", name_crc))
+
+
+# The UTF-8 flag does not settle it: Python 3.14 still applies a matching field and Python 3.10 does not.
+@pytest.mark.parametrize("name_crc", [zlib.crc32(b"pagina1.png"), 0])
+def test_a_unicode_path_extra_field_in_a_utf8_entry_is_not_usable(tmp_path, name_crc):
+    with pytest.raises(NotUsable, match="entry name has a second, Unicode form that readers apply differently"):
+        open_archive(_unicode_path_zip(tmp_path / "a.cbz", name_crc, flags=0x800))
 
 
 def test_limits_on_entries_and_on_the_tag_file(tmp_path, monkeypatch):
