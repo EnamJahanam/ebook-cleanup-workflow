@@ -63,6 +63,38 @@ When preview reports `Title not proven: <src>: <fields>. Correct the row or reco
 
 Set `type: comic` from the cover for a comic saved as a PDF. The first draft does not recognize comics. Use one of three name forms under `Comics/`: `Comics/Series - Issue 012 (2016).pdf` for a single issue, `Comics/Series - Volume 03 (2016).pdf` for a collected volume, and `Comics/Series (2016).pdf` for a one-off with no number. Pad an issue number to three digits and a volume number to two. Include the year only when it is evidenced. The proposed title is the file name without folder and extension. Leave the author empty unless creators are printed on the pages. Follow the magazine pattern for subject and keywords, with the series name as the keyword. A comic's pages are pictures, so its proof is usually a page reading of the cover and the small print on the first or last page.
 
+### Comic archives
+
+Comic archives (`.cbz`, `.cbr`) are listed with the other formats. What is inside decides whether a file is a zip or a RAR, not its name. A run started before this version ignores comic archives. Start a new run to include them.
+
+The first draft gives a usable comic archive `type: comic`, `action: clean`, the file name as the title, and a destination under `Comics/` ending in `.cbz`. Correct the title from the cover, using the three name forms above with `.cbz`, for example `Comics/Saga - Issue 012 (2016).cbz`. When the archive has a `ComicInfo.xml`, the first draft copies its fields into the row's evidence as `{"source":"comic_info","fields":{...}}`. Those fields are a hint, never proof.
+
+A comic archive has no text layer, so only page readings prove its title, and a `clean` row needs at least one rendered page. The batch render makes the cover and the last 3 pages of each comic archive. Give exactly those pictures to `pdf-reader` and record its readings as `rendered_page` evidence. For more pages, run the single-file `render_pages.py` command above on the comic archive with `--pages`. A comic page is rendered from the picture itself, so `--auto` is refused for a comic archive and `--dpi` has no effect.
+
+A cleaned comic archive row must be `type: comic`, end in `.cbz`, and leave `subject`, `keywords`, `date`, `isbn` and `issn` empty. Unlike a comic saved as a PDF, do not repeat the series as a keyword. `authors` is allowed, and `author` stays the same names joined with a semicolon and a space, as for a book. Name authors only when the pages print them.
+
+Apply writes `Series`, `Number` for an issue or `Volume` for a collected volume, `Year`, `Writer` and `Publisher` in `ComicInfo.xml`. The series, number and year come from the title, and `Writer` is the authors joined with a comma and a space. An empty value is not written. Only the first element of each of these names is set. Later copies of the same name and everything else in an existing tag file are kept. `Title` is not written. A tag file that is not valid XML, or whose root is not `ComicInfo`, is replaced by a new one, and the preview says so. The preview shows the page count of each usable comic archive and, for a `clean` row, the tags.
+
+A cleaned CBR becomes a CBZ. Every entry except the top-level `ComicInfo.xml` is copied byte for byte, and the preview shows `Converted from RAR to zip. Pages are copied unchanged.` A `.cbr` that is really a zip shows `Named .cbr but is a zip. The copy is named .cbz.` The original is archived as any source is.
+
+A comic archive that is not usable is a `review` row with the reason `Comic archive is not usable: <reason>` and is copied unchanged. The reasons are:
+
+- `is not a zip or RAR archive`, or `cannot be opened: <error>`
+- `is one part of a multi-part RAR`
+- `is password protected`
+- `has more than 10000 entries`
+- `entry name is not a safe relative path: <name>`: an absolute path, a drive, `..`, a NUL or a backslash, in a zip or a RAR
+- `entry name is not ASCII and not marked UTF-8: <name>`: also a RAR name that could not be decoded, or a RAR3 name that is not ASCII and has no Unicode flag
+- `two entries share the name <name>`
+- `holds a symbolic link: <name>`
+- `has more than one ComicInfo.xml at the top level`, where names that differ only in letter case count as the same
+- `ComicInfo.xml is larger than 5000000 bytes`
+- `needs a RAR program and none was found. Install 7-Zip with RAR support or unrar.`
+- `the RAR program could not read it. Install 7-Zip with RAR support or unrar. (<error>)`
+- `has no pages`
+
+Do not change such a row to `clean`. Preview refuses it.
+
 For a book with no ISBN, search the catalogues by the title and authors as printed. Repeat `--author` for each author. The command replaces its output file, so use a separate file for each book, then copy the result object into the row's `evidence`. Its `status` is `confirmed`, `contradiction`, `no_match`, `timeout` or `unavailable`. It informs only. It never fills in a title, author or ISBN.
 
 ```powershell

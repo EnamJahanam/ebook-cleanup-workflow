@@ -17,9 +17,13 @@ python -B tools/package_skill.py --output build/rehearsal
 python -B tools/qualify_release.py build/rehearsal/pdf-cleanup
 ```
 
-Qualification runs in a temporary directory. It checks dependency versions, opens each CLI, cleans one generated PDF in retain mode, checks the audit and hashes, then collects and runs the packaged tests. A failed check blocks activation. The copied installer runs the same checks automatically.
+Qualification runs in a temporary directory. It checks dependency versions, opens each CLI, cleans one generated PDF and one generated CBZ in retain mode, checks the audit and hashes, then collects and runs the packaged tests. A failed check blocks activation. The copied installer runs the same checks automatically.
 
 The package includes the canonical scripts, tests, requirements, references and bundled agents. When adding or removing a Python module, update `REQUIRED_FILES` in [the packager](tools/package_skill.py). Add new commands to `ENTRYPOINTS` in [the qualifier](tools/qualify_release.py). The [CI matrix](.github/workflows/tests.yml) checks both lists against the checkout on Windows and Linux.
+
+## Comic archives
+
+`rarfile` is a requirement for CBZ and CBR comic archives. The `pip install -r` step above installs it. A compressed CBR needs a RAR program on the device: 7-Zip with RAR support, or `unrar`. On Windows, 7-Zip in its usual Program Files folder is found without being on the PATH. On current Debian and Ubuntu the RAR part of 7-Zip is the separate `7zip-rar` package, in non-free on Debian and multiverse on Ubuntu. Older releases name it `p7zip-rar`. Without a program, compressed CBR files go to review with a reason that says so. CBZ files and stored CBR files need no program.
 
 ## Kindle and OpenCode
 
