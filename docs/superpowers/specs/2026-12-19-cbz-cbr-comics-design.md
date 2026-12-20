@@ -193,7 +193,7 @@ These were not decided by the owner. Each is my choice and can be changed.
 These came up when the build plan was written and the open facts were checked. They are also my choices.
 
 - Pillow decodes the page pictures. PyMuPDF 1.28.2 cannot open WebP, which many comics use. Pillow is already installed and pinned, and is now listed as a requirement. AVIF pages are read too.
-- More reasons make an archive not usable, each for the same promise that nothing is renamed, dropped or guessed: a zip entry name that holds a backslash, two tag files at the top level that differ only in letter case, a tag file larger than 5 MB, more than 10,000 entries, and a symbolic link inside a RAR.
+- More reasons make an archive not usable, each for the same promise that nothing is renamed, dropped or guessed: an entry name that holds a backslash, an entry name in a zip or a RAR whose encoding is not marked (found in review while building: such a RAR name would have been written back changed), two tag files at the top level that differ only in letter case, a tag file larger than 5 MB, more than 10,000 entries, and a symbolic link inside a RAR.
 - A compressed RAR is judged usable only after one real read through the RAR program. A program can be present and still unable to read RAR, such as 7-Zip without its RAR part.
 - On Windows, 7-Zip is also looked for in its usual Program Files folder, because its installer does not put it on the PATH.
 - An invalid tag file is recorded in its own inventory field, `comic_info_error`, beside `comic_info`.

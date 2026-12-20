@@ -440,8 +440,8 @@ Decisions the signatures and tests do not settle:
 - **Checks, in this order,** each raising `NotUsable` with the text given:
   1. Password: any zip entry with `flag_bits & 1`, or `needs_password()` on a RAR. `"is password protected"`
   2. More than `MAX_ENTRIES` entries. `f"has more than {MAX_ENTRIES} entries"`
-  3. A name that is empty, starts with `/`, holds a NUL, has a `..` part, has a drive (`PureWindowsPath(name).anchor`), or, in a zip, holds a backslash in `orig_filename`. `f"entry name is not a safe relative path: {name!r}"`
-  4. In a zip, a name that is not ASCII in an entry without the UTF-8 flag (`flag_bits & 0x800`). `f"entry name is not ASCII and not marked UTF-8: {name!r}"`
+  3. A name that is empty, starts with `/`, holds a NUL, has a `..` part, has a drive (`PureWindowsPath(name).anchor`), or holds a backslash (in a zip, looked for in `orig_filename`; in a RAR, in the name as read). `f"entry name is not a safe relative path: {name!r}"`
+  4. A name whose encoding is not certain: in a zip, a name that is not ASCII in an entry without the UTF-8 flag (`flag_bits & 0x800`); in a RAR3, a raw name that is not ASCII in an entry without the Unicode flag (`0x0200`); in a RAR5, a name that could not be decoded as UTF-8 (it holds U+FFFD). `f"entry name is not ASCII and not marked UTF-8: {name!r}"`
   5. Two entries with exactly the same name. `f"two entries share the name {name!r}"`
   6. In a RAR, an entry for which `is_symlink()` is true. `f"holds a symbolic link: {name!r}"`
   7. More than one top-level entry whose name, compared with `casefold()`, is `comicinfo.xml`. `"has more than one ComicInfo.xml at the top level"`
