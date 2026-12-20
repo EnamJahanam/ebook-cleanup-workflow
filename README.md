@@ -23,7 +23,7 @@ The package includes the canonical scripts, tests, requirements, references and 
 
 ## Comic archives
 
-`rarfile` is a requirement for CBZ and CBR comic archives. The `pip install -r` step above installs it. A compressed CBR needs a RAR program on the device: 7-Zip with RAR support, or `unrar`. `unar` and `bsdtar` also work. `rarfile` tries `unrar`, `unar`, `7z`, `7zz` and `bsdtar`, in that order. On Windows, 7-Zip in its usual Program Files folder is found without being on the PATH. On current Debian and Ubuntu the RAR part of 7-Zip is the separate `7zip-rar` package, in non-free on Debian and multiverse on Ubuntu. Older releases name it `p7zip-rar`. Without a program, compressed CBR files go to review with a reason that says so. CBZ files and stored CBR files need no program.
+`rarfile` is a requirement for CBZ and CBR comic archives. The `pip install -r` step above installs it. A compressed CBR needs a RAR program on the device: 7-Zip with RAR support, or `unrar`. `rarfile` uses the first of `unrar`, `unar`, `7z`, `7zz` and `bsdtar` that it finds, and this tool trusts it only after it has really read one entry of the archive. On Windows, 7-Zip in its usual Program Files folder is found without being on the PATH. On current Debian and Ubuntu the RAR part of 7-Zip is the separate `7zip-rar` package, in non-free on Debian and multiverse on Ubuntu. Older releases name it `p7zip-rar`. Without a program, compressed CBR files go to review with a reason that says so. CBZ files and stored CBR files need no program.
 
 ## Kindle and OpenCode
 

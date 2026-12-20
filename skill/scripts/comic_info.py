@@ -11,7 +11,7 @@ from title_check import comic_parts
 
 CONVERTED = "Converted from RAR to zip. Pages are copied unchanged."
 MISNAMED = "Named .cbr but is a zip. The copy is named .cbz."
-TAG_REPLACED = "ComicInfo.xml is not valid XML and is replaced by a new one."
+TAG_REPLACED = "ComicInfo.xml cannot be used and is replaced by a new one."
 FIELDS = ("Series", "Number", "Volume", "Year", "Writer", "Publisher")
 SCHEMA_ORDER = (
     "Title", "Series", "Number", "Count", "Volume", "AlternateSeries", "AlternateNumber", "AlternateCount",

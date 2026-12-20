@@ -49,7 +49,7 @@ Inspect only the pages needed for identification. Render incrementally to the ru
 python "$scriptDir\render_pages.py" "$source\sample.pdf" --source-path "sample.pdf" --pages 1-3 -o "$runDir\pages"
 ```
 
-Every `clean` or `copy_only` PDF or comic archive row needs at least one rendered page. Without one, preview reports `No page picture: <src>. Render a page before approval.` Render page 1 of every PDF in the inventory in one batch:
+Every `clean` or `copy_only` PDF or comic archive row needs at least one rendered page. Without one, preview reports `No page picture: <src>. Render a page before approval.` Render page 1 of every PDF, and the cover and last 3 pages of every usable comic archive, in one batch:
 
 ```powershell
 python "$scriptDir\render_pages.py" --inventory $inventory --source $source -o "$runDir\pages"
@@ -86,6 +86,8 @@ A comic archive that is not usable is a `review` row with the reason `Comic arch
 - `entry name is not a safe relative path: <name>`: an empty name, an absolute path, a drive, `..`, a NUL or a backslash, in a zip or a RAR
 - `entry name is not ASCII and not marked UTF-8: <name>`: also a RAR name that could not be decoded, or a RAR3 name that is not ASCII and has no Unicode flag
 - `two entries share the name <name>`
+- `folder entry holds data: <name>`
+- `entry uses a compression method this tool cannot read: <name>`
 - `holds a symbolic link: <name>`
 - `has more than one ComicInfo.xml at the top level`, where names that differ only in letter case count as the same
 - `ComicInfo.xml is larger than 5000000 bytes`
@@ -94,7 +96,7 @@ A comic archive that is not usable is a `review` row with the reason `Comic arch
 - `has no pages`
 - any other error met while reading the archive, given as its own text
 
-Do not change such a row to `clean`. Preview refuses it.
+Do not change such a row to `clean` or `copy_only`. Preview refuses it.
 
 For a book with no ISBN, search the catalogues by the title and authors as printed. Repeat `--author` for each author. The command replaces its output file, so use a separate file for each book, then copy the result object into the row's `evidence`. Its `status` is `confirmed`, `contradiction`, `no_match`, `timeout` or `unavailable`. It informs only. It never fills in a title, author or ISBN.
 

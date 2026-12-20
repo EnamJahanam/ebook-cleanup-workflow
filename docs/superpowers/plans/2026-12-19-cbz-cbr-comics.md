@@ -911,7 +911,7 @@ git commit -m "Render comic pages and prove comic names from their readings"
 - Produces:
   - `comic_info.CONVERTED = "Converted from RAR to zip. Pages are copied unchanged."`
   - `comic_info.MISNAMED = "Named .cbr but is a zip. The copy is named .cbz."`
-  - `comic_info.TAG_REPLACED = "ComicInfo.xml is not valid XML and is replaced by a new one."`
+  - `comic_info.TAG_REPLACED = "ComicInfo.xml cannot be used and is replaced by a new one."`
   - `comic_info.comic_archives(entries: list[dict], items: dict[str, dict]) -> list[dict]`: one dict per comic archive row whose inventory item has a `container`, in the order of `entries`: `{"src", "pages", "container", "tags", "notes"}`. `tags` is `planned_tags(row)` and `notes` is the list of lines that apply, for a `clean` row. Both are empty for any other action.
   - `payload["comic_archives"]`: present only when that list is not empty.
 
