@@ -1,10 +1,12 @@
 import shutil
+import zipfile
 
 import pytest
 import rarfile
 
 import apply, archive_done, audit_done, build_manifest, inventory, preview, render_pages, verify
-from comic_info import CONVERTED
+from comic_archive import open_archive
+from comic_info import CONVERTED, read_tag
 from run_state import approved_plan, load_config
 from test_comic_archive import cbz, no_tool, picture, stored_rar
 from test_review_regressions import Run, call, read
@@ -105,3 +107,56 @@ def test_the_preview_shows_and_binds_the_comic_data(tmp_path, monkeypatch):
 def test_a_run_with_no_comic_archive_has_no_comic_key(tmp_path):
     r = Run(tmp_path, "r", "retain", body="Title by Some Author")
     assert "comic_archives" not in previewed(r)[0]["payload"]
+
+
+def published(run):
+    return run.src.parent.parent / "Output" / "Comics" / "Saga - Issue 012 (2016).cbz"
+
+def test_a_cbz_is_cleaned_tagged_archived_and_audited(tmp_path):
+    pages = [(f"p{n}.png", picture((n, n, n))) for n in range(1, 6)]
+    old = b"<ComicInfo><Series>Old</Series><Summary>Kept.</Summary></ComicInfo>"
+    run = ComicRun(tmp_path, "r", entries=[*pages, ("art/ComicInfo.xml", b"inner"), ("ComicInfo.xml", old)])
+    run.propose(authors=["Brian K. Vaughan"], author="Brian K. Vaughan", publisher="Image Comics")
+    run.archive()
+    with zipfile.ZipFile(published(run)) as output:
+        assert output.namelist() == [*(name for name, _ in pages), "art/ComicInfo.xml", "ComicInfo.xml"]
+        assert [output.read(name) for name, _ in pages] == [data for _, data in pages]
+        assert output.read("art/ComicInfo.xml") == b"inner"
+        fields, error = read_tag(output.read("ComicInfo.xml"))
+    assert error == "" and fields == {"Series": "Saga", "Number": "12", "Summary": "Kept.", "Year": "2016",
+                                     "Writer": "Brian K. Vaughan", "Publisher": "Image Comics"}
+    assert read(run.audit)["problems"] == [] and read(run.rep)[0]["outcome"] == "verified"
+    assert sorted(path.name for path in published(run).parent.iterdir()) == ["Saga - Issue 012 (2016).cbz"]
+
+def test_a_cbr_becomes_a_cbz_and_the_original_is_archived(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    pages = [(f"p{n}.png", picture((n, n, n))) for n in range(1, 6)]
+    run = ComicRun(tmp_path, "r", file="Saga 012.cbr", data=stored_rar([("art/", b""), *pages]))
+    run.propose()
+    run.archive()
+    with open_archive(published(run)) as output:
+        assert output.container == "zip" and output.names == ["art/", *(name for name, _ in pages), "ComicInfo.xml"]
+        assert [output.read(name) for name, _ in pages] == [data for _, data in pages]
+    assert run.done.read_bytes() == run.orig and run.done.suffix == ".cbr"
+
+def test_a_tag_file_in_a_subfolder_only_gets_a_new_top_level_one(tmp_path):
+    run = ComicRun(tmp_path, "r", "retain", entries=[("p1.png", picture()), ("art/ComicInfo.xml", b"inner")])
+    run.propose()
+    run.publish()
+    with zipfile.ZipFile(published(run)) as output:
+        assert output.namelist() == ["p1.png", "art/ComicInfo.xml", "ComicInfo.xml"]
+
+def test_a_not_usable_archive_is_copied_unchanged_to_review(tmp_path):
+    run = ComicRun(tmp_path, "r", "retain", file="Broken.cbz", entries=[("notes.txt", b"n")])
+    assert (run.row["action"], run.row["dst"]) == ("review", "_REVIEW/Broken.cbz")
+    run.publish()
+    assert (run.src.parent.parent / "Output" / "_REVIEW" / "Broken.cbz").read_bytes() == run.orig
+
+def test_a_failed_comic_write_publishes_nothing(tmp_path, monkeypatch):
+    run = ComicRun(tmp_path, "r", "retain")
+    run.propose()
+    run.approve()
+    monkeypatch.setattr(apply, "write_cbz", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    code, text = call(apply, run.man, expect=1)
+    assert "FAIL Saga 012.cbz: disk full" in text and not published(run).exists()
+    assert not any(published(run).parent.glob("*/*.cbz"))        # no staged file is left behind
