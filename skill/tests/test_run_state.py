@@ -1,10 +1,14 @@
+import json
 from pathlib import Path
 
 import pytest
 
-from common import file_hashes, sha256_file
+import audit_done
+import preview
+from common import BOOK_FORMATS, FORMATS, file_hashes, sha256_file
 from recover import archive_state
-from run_state import Events, plan_digest, run_lock
+from run_state import Events, initialize, plan_digest, run_formats, run_lock, source_paths
+from test_review_regressions import Run, call, read
 
 
 def test_decision_change_invalidates_approval():
@@ -78,3 +82,35 @@ def test_output_belongs_to_one_approved_run(tmp_path):
     with pytest.raises(ValueError, match="empty dedicated"):
         claim_output(foreign, "first", "one")
     assert list(foreign.iterdir()) == [foreign / "existing.pdf"]
+
+
+def test_a_new_run_records_its_formats(tmp_path):
+    source = tmp_path / "in"; source.mkdir()
+    (source / "a.pdf").write_bytes(b"x"); (source / "b.cbz").write_bytes(b"x")
+    config = initialize(tmp_path / "run", source, tmp_path / "out", None, "retain")
+    assert config["formats"] == sorted(FORMATS) and source_paths(config) == {"a.pdf", "b.cbz"}
+    earlier = {key: value for key, value in config.items() if key != "formats"}
+    assert run_formats(earlier) == BOOK_FORMATS and source_paths(earlier) == {"a.pdf"}
+
+
+def test_an_unknown_format_in_run_json_is_refused(tmp_path):
+    r = Run(tmp_path, "r", "retain")
+    config = read(r.run / "run.json"); config["formats"] = [".exe"]
+    (r.run / "run.json").write_text(json.dumps(config), encoding="utf-8")
+    assert "unrecognized run configuration" in call(preview, "--run-dir", r.run, expect=2)[1]
+
+
+def test_an_earlier_run_keeps_ignoring_comic_files(tmp_path):
+    r = Run(tmp_path, "r", "retain")
+    config = read(r.run / "run.json"); del config["formats"]
+    (r.run / "run.json").write_text(json.dumps(config), encoding="utf-8")
+    (r.src.parent / "stray.cbz").write_bytes(b"x")
+    r.publish()
+    call(audit_done, r.man, r.rep)
+    assert read(r.audit)["problems"] == []
+
+
+def test_a_new_run_notices_a_comic_file_added_after_inventory(tmp_path):
+    r = Run(tmp_path, "r", "retain")
+    (r.src.parent / "stray.cbz").write_bytes(b"x")
+    assert "source membership changed since inventory" in call(preview, "--run-dir", r.run, expect=1)[1]

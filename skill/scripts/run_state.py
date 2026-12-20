@@ -14,7 +14,7 @@ from uuid import uuid4
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from common import iter_ebooks, load_json, save_json, sha256_file
+from common import BOOK_FORMATS, FORMATS, iter_ebooks, load_json, save_json, sha256_file
 from preflight import resolved_roots, validate_batch
 from publish import publish_new
 
@@ -40,7 +40,7 @@ def initialize(directory, source, output, done, mode, ebook_meta=None):
     config = {"schema_version": SCHEMA_VERSION, "run_id": uuid4().hex,
               "source": str(source), "output": str(output),
               "done": str(done) if done else None, "archive_mode": mode,
-              "ebook_meta": ebook_meta,
+              "ebook_meta": ebook_meta, "formats": sorted(FORMATS),
               "ebook_meta_sha256": sha256_file(Path(ebook_meta)) if ebook_meta else None,
               "tool_versions": {"python": sys.version.split()[0],
                                 **{name: version(name) for name in ("PyMuPDF", "pikepdf", "lxml")}}}
@@ -59,6 +59,9 @@ def run_directory(explicit, manifest):
 def load_config(directory, **overrides):
     config = load_json(directory / "run.json")
     if config.get("schema_version") not in (1, SCHEMA_VERSION) or not re.fullmatch(r"[a-f0-9]{32}", config.get("run_id", "")):
+        raise ValueError("unrecognized run configuration")
+    formats = config.get("formats", [])
+    if not isinstance(formats, list) or not all(isinstance(value, str) and value in FORMATS for value in formats):
         raise ValueError("unrecognized run configuration")
     roots = resolved_roots(config["source"], config["output"], config["done"], directory)
     for recorded, resolved in zip((config["source"], config["output"], config["done"]), roots):
@@ -148,10 +151,15 @@ def recorded_tool(config, explicit=None):
     return tool
 
 
+def run_formats(config):
+    # A run recorded before comic archives were listed has no formats key and lists books only.
+    return frozenset(config["formats"]) if "formats" in config else BOOK_FORMATS
+
+
 def source_paths(config):
     source = Path(config["source"])
     excluded = (Path(config["done"]),) if config["done"] else ()
-    return {p.relative_to(source).as_posix() for p in iter_ebooks(source, excluded)}
+    return {p.relative_to(source).as_posix() for p in iter_ebooks(source, excluded, run_formats(config))}
 
 
 def matches(path, digest):
