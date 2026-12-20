@@ -485,7 +485,7 @@ git commit -m "Open comic archives, judge them usable and write the output zip"
   - `read_tag(data: bytes | None) -> tuple[dict[str, str], str]`: the fields and an error text. `None` gives `({}, "")`. A tag file that cannot be used gives `({}, reason)`.
   - `planned_tags(row: dict) -> dict[str, str]`: the fields this tool will write for the row, in `FIELDS` order, without empty ones.
   - `write_tag(data: bytes | None, tags: dict[str, str]) -> bytes`
-  - `kept_part(data: bytes | None, tags) -> list[bytes]`: every child element that `tags` does not name, in order, each as canonical XML without its tail. `[]` for `None` or an unusable tag file.
+  - `kept_part(data: bytes | None, tags) -> list[bytes]`: every child element except the first one of each name in `tags` (the one `write_tag` sets), in order, each as canonical XML without its tail. A later copy of a planned name is kept and compared. `[]` for `None` or an unusable tag file.
 
 - [ ] **Step 1: Write the failing tests** in `skill/tests/test_comic_info.py`
 
@@ -571,7 +571,7 @@ Expected: collection error, `No module named 'comic_info'`.
 - `write_tag` on a usable tag file: for each tag, the first existing child with that name gets the new text. A missing one is created and placed right after the last existing child whose name comes before it in `SCHEMA_ORDER`, and it takes that child's tail so the layout stays even. With no such child it becomes the first child, with the root's text as its tail. Children that `SCHEMA_ORDER` does not know never move and are never used as an anchor.
 - `write_tag` on `None` or an unusable tag file: a new `ComicInfo` root with the namespace prefixes `xsi` (`http://www.w3.org/2001/XMLSchema-instance`) and `xsd` (`http://www.w3.org/2001/XMLSchema`), the tags in `SCHEMA_ORDER` order, indented with `etree.indent`.
 - Both return `etree.tostring(tree, xml_declaration=True, encoding="utf-8")`.
-- `kept_part`: `etree.tostring(child, method="c14n", with_tail=False)` for each child element not named in `tags`.
+- `kept_part`: `etree.tostring(child, method="c14n", with_tail=False)` for each child element except the first one of each name in `tags`.
 
 - [ ] **Step 4: Run the tests and the release inventory**
 
