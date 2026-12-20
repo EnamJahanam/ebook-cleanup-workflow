@@ -37,16 +37,17 @@ def _block(kind, flags, body, data=b""):
     return struct.pack("<H", zlib.crc32(head) & 0xFFFF) + head + data
 
 
-def stored_rar(entries, *, method=0x30, file_flags=0, main_flags=0, ftime=0x5A210000):
+def stored_rar(entries, *, method=0x30, file_flags=0, main_flags=0, ftime=0x5A210000, name_encoding="utf-8"):
     """RAR bytes for (name, bytes) entries. A name ending in / is a folder. ftime is 2025-01-01 00:00:00.
 
     method 0x33 marks an entry as compressed, file_flags 0x04 as password protected and 0x02 as
-    continued in a next part, main_flags 0x0011 as a later part. The data is not really any of those."""
+    continued in a next part, main_flags 0x0011 as a later part. The data is not really any of those.
+    A name_encoding other than utf-8 writes the name in that code page without the Unicode flag."""
     out = b"Rar!\x1a\x07\x00" + _block(0x73, main_flags, b"\0" * 6)
     for name, data in entries:
         folder = name.endswith("/")
-        raw = name.rstrip("/").replace("/", "\\").encode("utf-8")
-        flags = 0x8000 | file_flags | (0xE0 if folder else 0) | (0 if raw.isascii() else 0x0200)
+        raw = name.rstrip("/").replace("/", "\\").encode(name_encoding)
+        flags = 0x8000 | file_flags | (0xE0 if folder else 0) | (0 if raw.isascii() or name_encoding != "utf-8" else 0x0200)
         body = struct.pack("<IIBIIBBHI", len(data), len(data), 0, zlib.crc32(data), ftime, 20,
                            0x30 if folder else method, len(raw), 0x10 if folder else 0x20) + raw
         out += _block(0x74, flags, body, data)
@@ -168,6 +169,31 @@ def test_a_rar_that_is_not_usable(tmp_path, monkeypatch, options, reason):
     with pytest.raises(NotUsable, match=reason.replace(".", r"\.")):
         open_archive(path)
 
+
+def test_a_rar_name_in_a_code_page_is_not_usable(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    path = tmp_path / "a.cbr"
+    path.write_bytes(stored_rar([("p1.png", picture()), ("\u00e91.png", picture())], name_encoding="cp1252"))
+    with pytest.raises(NotUsable, match="entry name is not ASCII and not marked UTF-8"):
+        open_archive(path)
+
+
+# No helper writes RAR5, so these give a stored RAR3 entry the name rarfile's RAR5 reader would produce:
+# it keeps backslashes and turns bytes that are not UTF-8 into U+FFFD.
+@pytest.mark.parametrize("name, reason", [
+    ("..\\p1.png", "entry name is not a safe relative path"), ("a\\p1.png", "entry name is not a safe relative path"),
+    ("p\ufffd1.png", "entry name is not ASCII and not marked UTF-8")])
+def test_a_rar5_style_name_that_is_not_usable(tmp_path, monkeypatch, name, reason):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    infolist = rarfile.RarFile.infolist
+    def renamed(self):
+        infos = infolist(self)
+        infos[0].filename = name
+        return infos
+    monkeypatch.setattr(rarfile.RarFile, "infolist", renamed)
+    path = tmp_path / "a.cbr"; path.write_bytes(stored_rar([("p1.png", picture()), ("p2.png", picture())]))
+    with pytest.raises(NotUsable, match=reason):
+        open_archive(path)
 
 def test_a_rar_program_that_cannot_read_rar(tmp_path, monkeypatch):
     def broken(*args, **kwargs):

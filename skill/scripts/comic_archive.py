@@ -103,7 +103,7 @@ def _is_page(name: str) -> bool:
 
 def _safe(name: str, info, container: str) -> bool:
     return not (name == "" or name.startswith("/") or "\0" in name or ".." in name.split("/")
-                or PureWindowsPath(name).anchor
+                or PureWindowsPath(name).anchor or "\\" in name
                 or (container == "zip" and "\\" in info.orig_filename))
 
 
@@ -117,10 +117,17 @@ def _check(archive: ComicArchive) -> None:
     for info in infos:
         if not _safe(info.filename, info, archive.container):
             raise NotUsable(f"entry name is not a safe relative path: {info.filename!r}")
-    if zipped:
-        for info in infos:
-            if not info.filename.isascii() and not info.flag_bits & 0x800:
-                raise NotUsable(f"entry name is not ASCII and not marked UTF-8: {info.filename!r}")
+    for info in infos:
+        # rarfile turns a RAR name it cannot decode into U+FFFD, or a RAR3 name without the Unicode
+        # flag into a guess, so writing either back would rename the entry.
+        if zipped:
+            unmarked = not info.filename.isascii() and not info.flag_bits & 0x800
+        else:
+            unmarked = "\ufffd" in info.filename or (
+                isinstance(info, rarfile.Rar3Info) and not info.orig_filename.isascii()
+                and not info.flags & rarfile.RAR_FILE_UNICODE)
+        if unmarked:
+            raise NotUsable(f"entry name is not ASCII and not marked UTF-8: {info.filename!r}")
     seen = set()
     for name in archive.names:
         if name in seen:
