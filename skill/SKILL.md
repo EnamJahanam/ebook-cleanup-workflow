@@ -83,7 +83,7 @@ A comic archive that is not usable is a `review` row with the reason `Comic arch
 - `is one part of a multi-part RAR`
 - `is password protected`
 - `has more than 10000 entries`
-- `entry name is not a safe relative path: <name>`: an empty name, an absolute path, a drive, `..`, a NUL or a backslash, in a zip or a RAR
+- `entry name is not a safe relative path: <name>`: an empty name, an absolute path, a drive, `..` or a backslash, in a zip or a RAR, or a NUL in a zip
 - `entry name is not ASCII and not marked UTF-8: <name>`: also a RAR name that could not be decoded, or a RAR3 name that is not ASCII and has no Unicode flag
 - `two entries share the name <name>`
 - `folder entry holds data: <name>`
