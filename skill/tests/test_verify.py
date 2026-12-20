@@ -359,3 +359,19 @@ def test_a_byte_copy_named_cbz_is_not_a_conversion(tmp_path, monkeypatch):
     src = tmp_path / "a.cbr"; src.write_bytes(stored_rar(PAGES[:2]))
     dst = tmp_path / "out.cbz"; dst.write_bytes(src.read_bytes())
     assert "output is not a zip" in verify_file(src, dst, dict(ROW, src="a.cbr"))["problems"]
+
+
+def test_an_output_that_gains_a_second_writer_fails(tmp_path):
+    src, dst = comic_pair(tmp_path, PAGES)
+    rewrite(dst, lambda e: [(n, d.replace(b"</ComicInfo>", b"<Writer>Someone Else</Writer></ComicInfo>")
+                             if n == "ComicInfo.xml" else d) for n, d in e])
+    result = verify_file(src, dst, ROW)
+    assert not result["ok"] and "ComicInfo.xml fields this tool does not set changed" in result["problems"]
+
+def test_a_source_with_two_writers_keeps_the_second(tmp_path):
+    two = b"<ComicInfo><Writer>Old</Writer><Writer>Second</Writer></ComicInfo>"
+    src, dst = comic_pair(tmp_path, [PAGES[0], ("ComicInfo.xml", two)])
+    result = verify_file(src, dst, ROW)
+    assert result["ok"], result["problems"]
+    with zipfile.ZipFile(dst) as archive:
+        assert b"<Writer>Second</Writer>" in archive.read("ComicInfo.xml")

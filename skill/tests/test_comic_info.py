@@ -55,6 +55,11 @@ def test_an_existing_tag_file_keeps_everything_else_where_it_is():
     assert len(kept_part(OLD, ("Publisher",))) == 5 and b'app="x"' in kept_part(OLD, ())[3]
 
 
+def test_later_copies_of_a_planned_name_are_in_the_kept_part():
+    data = b"<ComicInfo><Writer>A</Writer><Summary>S</Summary><Writer>B</Writer><Writer>C</Writer></ComicInfo>"
+    assert kept_part(data, ("Writer",)) == [b"<Summary>S</Summary>", b"<Writer>B</Writer>", b"<Writer>C</Writer>"]
+
+
 def test_reading_a_tag_file():
     assert read_tag(None) == ({}, "")
     fields, error = read_tag(OLD)

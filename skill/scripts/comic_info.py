@@ -118,5 +118,11 @@ def kept_part(data: bytes | None, tags) -> list[bytes]:
     root = _root(data)[0] if data is not None else None
     if root is None:
         return []
-    return [etree.tostring(child, method="c14n", with_tail=False)
-            for child in root.iterchildren(etree.Element) if child.tag not in tags]
+    # write_tag sets only the first element of each planned name, so every later copy is kept.
+    kept, seen = [], set()
+    for child in root.iterchildren(etree.Element):
+        if child.tag in tags and child.tag not in seen:
+            seen.add(child.tag)
+            continue
+        kept.append(etree.tostring(child, method="c14n", with_tail=False))
+    return kept
