@@ -204,7 +204,7 @@ These came up when the build plan was written and the open facts were checked. T
 
 These came from the reviews of the finished code. They are also my choices.
 
-- Four more reasons make a zip not usable, for the same promise: a folder entry that holds data, an entry name that holds a NUL, an entry that carries a Unicode name field (Info-ZIP record 0x7075) without being marked UTF-8, and an entry in a compression method that not every supported Python version can read. The last two also stop the verdict from depending on the Python version.
+- Four more reasons make a zip not usable, for the same promise: a folder entry that holds data, an entry name that holds a NUL, an entry that carries a second, Unicode name field (Info-ZIP record 0x7075), and an entry in a compression method that not every supported Python version can read. The last two also stop the verdict from depending on the Python version.
 - Only the first `ComicInfo.xml` element of each name this tool sets is written. A later element with the same name is kept and is verified as unchanged.
 - The preview note for a replaced tag file reads "ComicInfo.xml cannot be used and is replaced by a new one.", because it is shown both for invalid XML and for a file whose root element is not `ComicInfo`.
 - Known limit, not fixed: `rarfile` cuts a RAR entry name at a NUL before this tool sees it, so such an entry would be written under the cut name. It needs a damaged or crafted RAR. Closing it would mean reading RAR headers by hand.
