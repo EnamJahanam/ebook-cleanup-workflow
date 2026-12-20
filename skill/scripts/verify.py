@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-from common import announce, isbn13, load_json, sha256_file
+from comic_archive import TAG_NAME, NotUsable, entry_hashes, open_archive
+from comic_info import kept_part, planned_tags, read_tag
+from common import COMIC_FORMATS, announce, isbn13, load_json, sha256_file
 from epub_package import NS, EpubPackage
 from metadata import (
     METADATA_FIELDS, _pdf_document, checked_authors, checked_title, epub_authors, has_exact_issn_markers,
@@ -321,6 +323,74 @@ def _verify_kindle(src, dst, entry, ebook_meta, result):
     result["field_status"]["issn"] = "unsupported" if entry.get("issn") else "unknown"
 
 
+def _first_entry_difference(before, after) -> str | None:
+    if before == after:
+        return None
+    before_names, after_names = [name for name, _ in before], [name for name, _ in after]
+    before_set, after_set = set(before_names), set(after_names)
+    for name in before_names:
+        if name not in after_set:
+            return f"comic entry missing: {name}"
+    for name in after_names:
+        if name not in before_set:
+            return f"comic entry added: {name}"
+    after_hashes = dict(after)
+    for name, digest in before:
+        if after_hashes[name] != digest:
+            return f"comic entry changed: {name}"
+    return "comic entries are in a different order"
+
+
+def _comic_observed(fields) -> dict:
+    return {"title": fields.get("Series", ""), "author": fields.get("Writer", ""),
+            "publisher": fields.get("Publisher", ""), "comic_info": fields}
+
+
+def _verify_comic(src, dst, entry, result):
+    try:
+        source = open_archive(src)
+    except NotUsable as exc:
+        result["problems"].append(f"comic source is not usable: {exc}")
+        return
+    with source:
+        try:
+            output = open_archive(dst)
+        except NotUsable as exc:
+            result["problems"].append(f"comic output is not usable: {exc}")
+            return
+        with output:
+            if output.container != "zip":
+                result["problems"].append("output is not a zip")
+            else:
+                with zipfile.ZipFile(dst) as archive:
+                    if (name := archive.testzip()) is not None:
+                        result["problems"].append(f"output zip failed its integrity test: {name}")
+            before_hashes, after_hashes = entry_hashes(source), entry_hashes(output)
+            if difference := _first_entry_difference(before_hashes, after_hashes):
+                result["problems"].append(difference)
+            result["content_checks"]["comic_entries"] = len(before_hashes)
+            result["content_checks"]["comic_pages"] = [len(source.pages), len(output.pages)]
+            old_tag = source.read(source.tag) if source.tag else None
+            new_tag = output.read(output.tag) if output.tag else None
+            if output.tag != TAG_NAME:
+                result["problems"].append(f"output has no top-level {TAG_NAME}")
+    before, _ = read_tag(old_tag)
+    after, error = read_tag(new_tag)
+    if error:
+        result["problems"].append(f"output {TAG_NAME} cannot be read: {error}")
+    result["observed_before"], result["observed_after"] = _comic_observed(before), _comic_observed(after)
+    tags = planned_tags(entry)
+    for field, names in (("title", ("Series", "Number", "Volume", "Year")), ("author", ("Writer",)),
+                         ("publisher", ("Publisher",))):
+        planned = [name for name in names if name in tags]
+        matches = all(after.get(name, "") == tags[name] for name in planned)
+        _record_field(result, field, [("ComicInfo", matches)], requested=bool(planned))
+    for field in ("date", "subject", "keywords", "isbn", "issn"):
+        result["field_status"][field] = "skipped"
+    if kept_part(old_tag, tags) != kept_part(new_tag, tags):
+        result["problems"].append(f"{TAG_NAME} fields this tool does not set changed")
+
+
 def _stat_signature(path: Path) -> tuple:
     st = path.stat()
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
@@ -348,7 +418,8 @@ def verify_file(src: Path, dst: Path, entry: dict, ebook_meta: str | None = None
         for label, path in (("source", src), ("output", dst)):
             if not path.is_file() or path.is_symlink():
                 raise ValueError(f"{label} missing or not an ordinary file")
-        if src.suffix.lower() != dst.suffix.lower():
+        comic = action == "clean" and src.suffix.lower() in COMIC_FORMATS
+        if (dst.suffix.lower() != ".cbz") if comic else (src.suffix.lower() != dst.suffix.lower()):
             raise ValueError("source and output ebook formats differ")
         source_stat, output_stat = _stat_signature(src), _stat_signature(dst)
         result["source_sha256"], result["output_sha256"] = sha256_file(src), sha256_file(dst)
@@ -369,6 +440,8 @@ def verify_file(src: Path, dst: Path, entry: dict, ebook_meta: str | None = None
                 _verify_epub(src, dst, entry, result)
             elif src.suffix.lower() in KINDLE_EXTENSIONS:
                 _verify_kindle(src, dst, entry, ebook_meta, result)
+            elif comic:
+                _verify_comic(src, dst, entry, result)
             else:
                 raise ValueError("unsupported ebook format")
         else:
