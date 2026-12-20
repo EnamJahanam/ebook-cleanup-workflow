@@ -1,8 +1,13 @@
 import shutil
 
+import pytest
+import rarfile
+
 import apply, archive_done, audit_done, build_manifest, inventory, preview, render_pages, verify
-from test_comic_archive import cbz, picture
-from test_review_regressions import call, read
+from comic_info import CONVERTED
+from run_state import approved_plan, load_config
+from test_comic_archive import cbz, no_tool, picture, stored_rar
+from test_review_regressions import Run, call, read
 from test_title_check import edit, previewed
 
 READING = "SAGA\n#12\nImage Comics 2016\nBrian K. Vaughan"
@@ -75,3 +80,28 @@ def test_a_comic_with_no_rendered_page_cannot_be_approved(tmp_path):
     run.propose(evidence=[], title_reason="Read from the cover by the owner")
     record, _ = previewed(run, expect=1)
     assert "No page picture: Saga 012.cbz. Render a page before approval." in record["conflicts"]
+
+
+def test_the_preview_shows_and_binds_the_comic_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    pages = [(f"p{n}.png", picture((n, n, n))) for n in range(1, 6)]
+    run = ComicRun(tmp_path, "r", file="Saga 012.cbr", data=stored_rar(pages))
+    run.propose(publisher="Image Comics")
+    record, _ = previewed(run)
+    assert record["payload"]["comic_archives"] == [{
+        "src": "Saga 012.cbr", "pages": 5, "container": "rar", "notes": [CONVERTED],
+        "tags": {"Series": "Saga", "Number": "12", "Year": "2016", "Publisher": "Image Comics"}}]
+    page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    for text in ("Pages: 5", "ComicInfo tags: Series: Saga; Number: 12; Year: 2016; Publisher: Image Comics", CONVERTED):
+        assert text in page
+    run.approve()
+    payload, digest = approved_plan(run.run, load_config(run.run), read(run.man))
+    assert digest == record["digest"] and payload["comic_archives"] == record["payload"]["comic_archives"]
+    run.propose(publisher="Someone Else")
+    with pytest.raises(ValueError, match="plan changed"):
+        approved_plan(run.run, load_config(run.run), read(run.man))
+
+
+def test_a_run_with_no_comic_archive_has_no_comic_key(tmp_path):
+    r = Run(tmp_path, "r", "retain", body="Title by Some Author")
+    assert "comic_archives" not in previewed(r)[0]["payload"]

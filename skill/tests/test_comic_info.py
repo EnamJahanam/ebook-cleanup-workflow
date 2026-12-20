@@ -2,7 +2,8 @@ from pathlib import Path
 
 from lxml import etree
 
-from comic_info import FIELDS, SCHEMA_ORDER, kept_part, planned_tags, read_tag, write_tag
+from comic_info import (CONVERTED, FIELDS, MISNAMED, SCHEMA_ORDER, TAG_REPLACED, comic_archives, kept_part,
+                        planned_tags, read_tag, write_tag)
 
 XSD = Path(__file__).parent / "fixtures" / "ComicInfo-2.0.xsd"
 OLD = b"""<?xml version="1.0"?>
@@ -64,3 +65,20 @@ def test_reading_a_tag_file():
         fields, error = read_tag(bad)
         assert fields == {} and error
     assert kept_part(b"<Other/>", ()) == []
+
+
+def test_the_preview_entry_of_each_kind_of_comic_row():
+    rows = [{"src": "a.cbr", "action": "clean", "title": "Saga - Issue 012 (2016)", "publisher": "Image"},
+            {"src": "b.cbr", "action": "clean", "title": "One Shot"},
+            {"src": "c.cbz", "action": "copy_only", "title": "Kept"},
+            {"src": "d.cbz", "action": "review", "title": "d"},
+            {"src": "e.pdf", "action": "clean", "title": "A Book"}]
+    items = {"a.cbr": {"pages": 24, "container": "rar", "comic_info_error": ""},
+             "b.cbr": {"pages": 3, "container": "zip", "comic_info_error": "not valid XML"},
+             "c.cbz": {"pages": 5, "container": "zip", "comic_info_error": ""},
+             "d.cbz": {"pages": None, "metadata_error": "has no pages"}, "e.pdf": {"pages": 9}}
+    assert comic_archives(rows, items) == [
+        {"src": "a.cbr", "pages": 24, "container": "rar",
+         "tags": {"Series": "Saga", "Number": "12", "Year": "2016", "Publisher": "Image"}, "notes": [CONVERTED]},
+        {"src": "b.cbr", "pages": 3, "container": "zip", "tags": {"Series": "One Shot"}, "notes": [MISNAMED, TAG_REPLACED]},
+        {"src": "c.cbz", "pages": 5, "container": "zip", "tags": {}, "notes": []}]

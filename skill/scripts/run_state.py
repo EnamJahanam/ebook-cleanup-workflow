@@ -115,6 +115,12 @@ def approved_plan(directory, config, manifest):
         # A plan approved before the title check has no title_checks and still rebuilds to its digest.
         if "title_checks" in approval["payload"]:
             payload["title_checks"] = approval["payload"]["title_checks"]
+        # Recomputed, not copied: a change in what will be written to a comic archive changes the plan.
+        from comic_info import comic_archives
+        items = {item["path"].replace("\\", "/"): item for item in load_json(directory / "inventory.json")}
+        comics = comic_archives(payload["entries"], items)
+        if comics:
+            payload["comic_archives"] = comics
     if approval["digest"] != plan_digest(payload) or approval["payload"] != payload:
         raise ValueError("plan changed. Generate a fresh preview and record approval.")
     return payload, approval["digest"]

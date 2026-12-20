@@ -4,10 +4,14 @@ import io
 
 from lxml import etree
 
+from common import COMIC_FORMATS
 from epub_package import parse_xml
 from metadata import split_creators
 from title_check import comic_parts
 
+CONVERTED = "Converted from RAR to zip. Pages are copied unchanged."
+MISNAMED = "Named .cbr but is a zip. The copy is named .cbz."
+TAG_REPLACED = "ComicInfo.xml is not valid XML and is replaced by a new one."
 FIELDS = ("Series", "Number", "Volume", "Year", "Writer", "Publisher")
 SCHEMA_ORDER = (
     "Title", "Series", "Number", "Count", "Volume", "AlternateSeries", "AlternateNumber", "AlternateCount",
@@ -55,6 +59,28 @@ def planned_tags(row: dict) -> dict[str, str]:
         "Publisher": row.get("publisher") or "",
     }
     return {name: values[name] for name in FIELDS if values[name]}
+
+
+def comic_archives(entries: list[dict], items: dict[str, dict]) -> list[dict]:
+    """The comic part of the preview payload: what each usable comic archive row will become."""
+    records = []
+    for row in entries:
+        src = row["src"]
+        item = items.get(src) or {}
+        if not src.lower().endswith(tuple(COMIC_FORMATS)) or not item.get("container"):
+            continue
+        tags, notes = {}, []
+        if row["action"] == "clean":
+            tags = planned_tags(row)
+            if item["container"] == "rar":
+                notes.append(CONVERTED)
+            if src.lower().endswith(".cbr") and item["container"] == "zip":
+                notes.append(MISNAMED)
+            if item.get("comic_info_error"):
+                notes.append(TAG_REPLACED)
+        records.append({"src": src, "pages": item.get("pages"), "container": item["container"],
+                        "tags": tags, "notes": notes})
+    return records
 
 
 def write_tag(data: bytes | None, tags: dict[str, str]) -> bytes:
