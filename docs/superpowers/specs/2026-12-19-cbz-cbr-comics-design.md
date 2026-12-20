@@ -200,6 +200,16 @@ These came up when the build plan was written and the open facts were checked. T
 - When an approved plan is rebuilt, the comic data is computed again and not copied from the approval. If what would be written no longer matches what was approved, the run stops and asks for a new preview.
 - The Linux test device installs `unar` as its RAR program, and the test devices fail, not skip, when no RAR program works.
 
+### Added while building
+
+These came from the reviews of the finished code. They are also my choices.
+
+- Four more reasons make a zip not usable, for the same promise: a folder entry that holds data, an entry name that holds a NUL, an entry that carries a Unicode name field (Info-ZIP record 0x7075) without being marked UTF-8, and an entry in a compression method that not every supported Python version can read. The last two also stop the verdict from depending on the Python version.
+- Only the first `ComicInfo.xml` element of each name this tool sets is written. A later element with the same name is kept and is verified as unchanged.
+- The preview note for a replaced tag file reads "ComicInfo.xml cannot be used and is replaced by a new one.", because it is shown both for invalid XML and for a file whose root element is not `ComicInfo`.
+- Known limit, not fixed: `rarfile` cuts a RAR entry name at a NUL before this tool sees it, so such an entry would be written under the cut name. It needs a damaged or crafted RAR. Closing it would mean reading RAR headers by hand.
+- Open question for the owner: `Number`, `Volume` and `Year` values that the source tag file already has, and that the new name does not set, stay as they were. A file renamed from an issue to a volume keeps its old `Number` beside the new `Volume`.
+
 ## Left to the builder
 
 - The module layout. One small module that opens either container behind the `zipfile` style of interface that `rarfile` shares is the likely shape.
