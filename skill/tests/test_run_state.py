@@ -6,6 +6,8 @@ import pytest
 import audit_done
 import preview
 from common import BOOK_FORMATS, FORMATS, file_hashes, sha256_file
+from preflight import validate_batch
+from proposal import prepare_row
 from recover import archive_state
 from run_state import Events, initialize, plan_digest, run_formats, run_lock, source_paths
 from test_review_regressions import Run, call, read
@@ -114,3 +116,35 @@ def test_a_new_run_notices_a_comic_file_added_after_inventory(tmp_path):
     r = Run(tmp_path, "r", "retain")
     (r.src.parent / "stray.cbz").write_bytes(b"x")
     assert "source membership changed since inventory" in call(preview, "--run-dir", r.run, expect=1)[1]
+
+
+def comic_row(**more):
+    return {"src": "a.cbr", "dst": "Comics/Saga - Issue 012 (2016).cbz", "action": "clean", "type": "comic",
+            "title": "Saga - Issue 012 (2016)", **more}
+
+def test_a_cleaned_comic_archive_is_written_as_cbz(tmp_path):
+    source = tmp_path / "in"; source.mkdir(); (source / "a.cbr").write_bytes(b"x")
+    out = tmp_path / "out"
+    assert validate_batch([comic_row()], source, out)[0]["dst"] == "Comics/Saga - Issue 012 (2016).cbz"
+    with pytest.raises(ValueError, match="a cleaned comic archive is written as .cbz"):
+        validate_batch([comic_row(dst="Comics/Saga.cbr")], source, out)
+    with pytest.raises(ValueError, match="source and destination extensions differ"):
+        validate_batch([comic_row(action="copy_only", dst="Comics/Saga.cbz")], source, out)
+    assert validate_batch([comic_row(action="copy_only", dst="Comics/Saga.cbr")], source, out)
+
+def test_rules_of_a_cleaned_comic_archive_row():
+    item = {"metadata_error": ""}
+    row = comic_row(authors=["Brian K. Vaughan", "Fiona Staples"])
+    prepare_row(row, item)
+    assert row["author"] == "Brian K. Vaughan; Fiona Staples"
+    for change, message in (({"type": "book"}, "a cleaned comic archive must have type comic"),
+                            ({"subject": "x"}, "subject cannot be written to a comic archive. Leave it empty."),
+                            ({"keywords": "x"}, "keywords cannot be written to a comic archive. Leave it empty."),
+                            ({"date": "2016"}, "date cannot be written to a comic archive. Leave it empty."),
+                            ({"isbn": "9780306406157", "isbn_reason": "r"}, "isbn cannot be written to a comic archive. Leave it empty."),
+                            ({"issn": ["0317-8471"]}, "issn cannot be written to a comic archive. Leave it empty.")):
+        with pytest.raises(ValueError, match=message.replace(".", r"\.")):
+            prepare_row(comic_row(**change), item)
+    with pytest.raises(ValueError, match="this comic archive is not usable and cannot be cleaned"):
+        prepare_row(comic_row(), {"metadata_error": "has no pages"})
+    prepare_row(comic_row(action="review", type="unknown", subject="x"), {"metadata_error": "has no pages"})

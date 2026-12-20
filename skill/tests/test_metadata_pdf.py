@@ -290,7 +290,7 @@ def test_r08_proposal_keeps_known_list_and_replays_old_payloads():
             prepare_row({"src": "org.pdf", "authors": authors}, known)
     with pytest.raises(ValueError, match="synchronize"):
         prepare_row({"src": "org.pdf", "authors": ["Smith & Sons"], "author": "Smith"}, known)
-    with pytest.raises(ValueError, match="EPUB and PDF only"):
+    with pytest.raises(ValueError, match="EPUB, PDF and comic archives only"):
         prepare_row({"src": "org.mobi", "authors": ["Smith & Sons"]}, {})
 
 
