@@ -1,6 +1,6 @@
 ---
 name: pdf-cleanup
-description: Identify, rename, and tag a folder of PDF, EPUB, MOBI, or AZW3 ebooks on verified copies. Use when the user wants an ebook library organized or its metadata corrected.
+description: Identify, rename, and tag a folder of PDF, EPUB, MOBI, or AZW3 ebooks and CBZ or CBR comic archives on verified copies. Use when the user wants an ebook library organized or its metadata corrected.
 ---
 
 # PDF Cleanup
@@ -49,13 +49,13 @@ Inspect only the pages needed for identification. Render incrementally to the ru
 python "$scriptDir\render_pages.py" "$source\sample.pdf" --source-path "sample.pdf" --pages 1-3 -o "$runDir\pages"
 ```
 
-Every `clean` or `copy_only` PDF row needs at least one rendered page. Without one, preview reports `No page picture: <src>. Render a page before approval.` Render page 1 of every PDF in the inventory in one batch:
+Every `clean` or `copy_only` PDF or comic archive row needs at least one rendered page. Without one, preview reports `No page picture: <src>. Render a page before approval.` Render page 1 of every PDF in the inventory in one batch:
 
 ```powershell
 python "$scriptDir\render_pages.py" --inventory $inventory --source $source -o "$runDir\pages"
 ```
 
-The batch uses the default DPI on purpose, so a later request for more pages of the same book at the default DPI adds to the same record. One `FAIL <path>: <reason>` line names each PDF it could not render, including one changed since inventory, and the rest are still rendered. The command exits with status 1 when any PDF failed. A PDF whose pages inventory could not read is listed as `FAIL <path>: inventory could not read this PDF` and is not rendered by the batch. Preview ignores any picture of a file with no page count, so rendering it on its own does not help. Keep its row at `review` or `hold`. Render any other failed PDF on its own, or set its row to `review` or `hold`. The batch does not render back pages. Render those for a book when you need them.
+The batch uses the default DPI on purpose, so a later request for more pages of the same book at the default DPI adds to the same record. One `FAIL <path>: <reason>` line names each PDF or comic archive it could not render, including one changed since inventory, and the rest are still rendered. The command exits with status 1 when any file failed. A PDF whose pages inventory could not read is listed as `FAIL <path>: inventory could not read this PDF` and is not rendered by the batch. Preview ignores any picture of a file with no page count, so rendering it on its own does not help. Keep its row at `review` or `hold`. Render any other failed PDF on its own, or set its row to `review` or `hold`. The batch does not render back pages. Render those for a book when you need them.
 
 The title check cannot read a page without a usable text layer, such as a scan or a title drawn as artwork. For such a page, render it and give the bundled `pdf-reader` subagent only the image paths, with no manifest, proposal or title. Record what it returns as `"text"` on that page's citation, for example `{"source":"rendered_page","page":2,"text":"THE ART OF ELECTRONICS\nPaul Horowitz\nWinfield Hill"}`. A reading counts for any cited page, and a match from it always shows as `found in AI page reading`, never as book text. The reader can see the source file name in the image path. Its instructions tell it to ignore the path, but that is a stated limit, not a guarantee. Where subagents are not available, write the reading from the picture before proposing a title. That reading is weaker, because the same AI then proposes and proves the title. A `text` value must be a string. A blank reading is ignored.
 
@@ -69,7 +69,7 @@ Comic archives (`.cbz`, `.cbr`) are listed with the other formats. What is insid
 
 The first draft gives a usable comic archive `type: comic`, `action: clean`, the file name as the title, and a destination under `Comics/` ending in `.cbz`. Correct the title from the cover, using the three name forms above with `.cbz`, for example `Comics/Saga - Issue 012 (2016).cbz`. When the archive has a `ComicInfo.xml`, the first draft copies its fields into the row's evidence as `{"source":"comic_info","fields":{...}}`. Those fields are a hint, never proof.
 
-A comic archive has no text layer, so only page readings prove its title, and a `clean` row needs at least one rendered page. The batch render makes the cover and the last 3 pages of each comic archive. Give exactly those pictures to `pdf-reader` and record its readings as `rendered_page` evidence. For more pages, run the single-file `render_pages.py` command above on the comic archive with `--pages`. A comic page is rendered from the picture itself, so `--auto` is refused for a comic archive and `--dpi` has no effect.
+A comic archive has no text layer, so only page readings prove its title, and a `clean` or `copy_only` row needs at least one rendered page. The batch render makes the cover and the last 3 pages of each comic archive. Give exactly those pictures to `pdf-reader` and record its readings as `rendered_page` evidence. For more pages, run the single-file `render_pages.py` command above on the comic archive with `--pages`. A comic page is rendered from the picture itself, so `--auto` is refused for a comic archive and `--dpi` has no effect. A comic archive that is not usable is listed as `FAIL <path>: inventory could not read this comic archive`, and the batch exits with status 1 for it. Its row stays `review`.
 
 A cleaned comic archive row must be `type: comic`, end in `.cbz`, and leave `subject`, `keywords`, `date`, `isbn` and `issn` empty. Unlike a comic saved as a PDF, do not repeat the series as a keyword. `authors` is allowed, and `author` stays the same names joined with a semicolon and a space, as for a book. Name authors only when the pages print them.
 
@@ -77,13 +77,13 @@ Apply writes `Series`, `Number` for an issue or `Volume` for a collected volume,
 
 A cleaned CBR becomes a CBZ. Every entry except the top-level `ComicInfo.xml` is copied byte for byte, and the preview shows `Converted from RAR to zip. Pages are copied unchanged.` A `.cbr` that is really a zip shows `Named .cbr but is a zip. The copy is named .cbz.` The original is archived as any source is.
 
-A comic archive that is not usable is a `review` row with the reason `Comic archive is not usable: <reason>` and is copied unchanged. The reasons are:
+A comic archive that is not usable is a `review` row with the reason `Comic archive is not usable: <reason>` and is copied unchanged. An entry name in a reason is shown quoted. The reasons are:
 
 - `is not a zip or RAR archive`, or `cannot be opened: <error>`
 - `is one part of a multi-part RAR`
 - `is password protected`
 - `has more than 10000 entries`
-- `entry name is not a safe relative path: <name>`: an absolute path, a drive, `..`, a NUL or a backslash, in a zip or a RAR
+- `entry name is not a safe relative path: <name>`: an empty name, an absolute path, a drive, `..`, a NUL or a backslash, in a zip or a RAR
 - `entry name is not ASCII and not marked UTF-8: <name>`: also a RAR name that could not be decoded, or a RAR3 name that is not ASCII and has no Unicode flag
 - `two entries share the name <name>`
 - `holds a symbolic link: <name>`
@@ -92,6 +92,7 @@ A comic archive that is not usable is a `review` row with the reason `Comic arch
 - `needs a RAR program and none was found. Install 7-Zip with RAR support or unrar.`
 - `the RAR program could not read it. Install 7-Zip with RAR support or unrar. (<error>)`
 - `has no pages`
+- any other error met while reading the archive, given as its own text
 
 Do not change such a row to `clean`. Preview refuses it.
 
