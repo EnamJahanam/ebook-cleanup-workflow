@@ -339,3 +339,30 @@ def test_r12_reasoned_isbn_still_needs_its_cited_page(tmp_path):
     assert call(preview, "--run-dir", r.run, expect=None)[0] != 0
     render_pages(r.src, [1], r.run / "pages", dpi=50, source_path=r.src.name)
     r.approve()
+
+
+def comic_item(path, **more):
+    return {"path": path, "ext": path[-4:].lower(), "sha256": "a" * 64, "pages": 3, "container": "zip",
+            "comic_info": {}, "comic_info_error": "", "meta": {}, "epub_meta": {}, "first_text": "",
+            "error": "", "read_error": "", "metadata_error": "", **more}
+
+
+def test_first_draft_of_a_comic_archive():
+    row, = build_entries([comic_item("in/Saga 012 (2016).cbr", comic_info={"Series": "Saga"})])
+    assert (row["type"], row["action"], row["title"], row["dst"]) == (
+        "comic", "clean", "Saga 012 (2016)", "Comics/Saga 012 (2016).cbz")
+    assert row["reason"] == "Comic archive. Confirm the series, number and year from the cover."
+    assert {"source": "comic_info", "fields": {"Series": "Saga"}} in row["evidence"]
+    assert (row["author"], row["subject"], row["keywords"], row["date"], row["isbn"], row["issn"]) == ("", "", "", "", "", [])
+
+
+def test_a_not_usable_comic_archive_goes_to_review():
+    row, = build_entries([comic_item("a.cbr", pages=None, metadata_error="has no pages", error="has no pages")])
+    assert (row["action"], row["dst"], row["reason"]) == (
+        "review", "_REVIEW/a.cbr", "Comic archive is not usable: has no pages")
+
+
+def test_two_archives_with_one_name_collide_into_review():
+    rows = build_entries([comic_item("a.cbr"), comic_item("a.cbz")])
+    assert [row["action"] for row in rows] == ["review", "review"]
+    assert sorted(row["dst"] for row in rows) == ["_REVIEW/a.cbr", "_REVIEW/a.cbz"]

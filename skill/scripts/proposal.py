@@ -1,7 +1,7 @@
 """Normalize and validate managed schema 2 proposals before computing the approval digest."""
 from pathlib import Path
 
-from common import isbn13
+from common import COMIC_FORMATS, isbn13
 from metadata import checked_authors, checked_title, epub_authors, pdf_authors
 
 
@@ -38,8 +38,8 @@ def prepare_row(row, item, *, historical=False):
             raise ValueError("main_title and subtitle are for EPUB only")
         checked_title(row)
     if "authors" in row:
-        if ext not in (".epub", ".pdf"):
-            raise ValueError("authors is for EPUB and PDF only")
+        if ext not in (".epub", ".pdf", *COMIC_FORMATS):
+            raise ValueError("authors is for EPUB, PDF and comic archives only")
         row["author"] = "; ".join(checked_authors(row))
     elif ext == ".pdf" and row.get("author"):
         # Only an inventory that recorded XMP creators can add structure, so older
@@ -53,5 +53,13 @@ def prepare_row(row, item, *, historical=False):
         if row["author"] != "; ".join(existing) and any(c in row["author"] for c in ";&"):
             row["author_warning"] = "Legacy separators interpreted as separate names. Check authors before approval."
         row.update(authors=names, author="; ".join(names))
+    if row.get("action") == "clean" and ext in COMIC_FORMATS:
+        if row.get("type") != "comic":
+            raise ValueError("a cleaned comic archive must have type comic")
+        if item.get("metadata_error"):
+            raise ValueError("this comic archive is not usable and cannot be cleaned")
+        for field in ("subject", "keywords", "date", "isbn", "issn"):
+            if row.get(field):
+                raise ValueError(f"{field} cannot be written to a comic archive. Leave it empty.")
     if problem := isbn_decision_problem(row, historical=historical):
         raise ValueError(problem)

@@ -22,7 +22,12 @@ ENTRYPOINTS = (
 
 def _check_workflow(candidate: Path, working: Path, env: dict[str, str]) -> None:
     """Exercise a real retain-mode run independently of the bundled tests."""
+    import io
+    import zipfile
+
+    from lxml import etree
     import pymupdf
+    from PIL import Image
 
     def cli(name: str, *args) -> bytes:
         command = [sys.executable, "-B", str(candidate / "scripts" / (name + ".py")), *map(str, args)]
@@ -43,12 +48,20 @@ def _check_workflow(candidate: Path, working: Path, env: dict[str, str]) -> None
         document.new_page().insert_text((30, 40), "Qualified\nby Author")
         document.save(original)
     before = sha256(original.read_bytes()).hexdigest()
+    comic, picture = source / "comic.cbz", io.BytesIO()
+    Image.new("RGB", (60, 80), (200, 40, 40)).save(picture, "PNG")
+    page = picture.getvalue()
+    with zipfile.ZipFile(comic, "w") as archive:
+        archive.writestr("page1.png", page)
     cli("inventory", source, "--run-dir", run, "--output-root", output,
         "--done", done, "--archive-mode", "retain")
     manifest, report = run / "manifest.json", run / "verify_report.json"
     row = {"src": original.name, "dst": "Books/Author - Qualified.pdf", "action": "clean",
            "title": "Qualified", "author": "Author"}
-    manifest.write_text(json.dumps([row]), encoding="utf-8")
+    comic_row = {"src": comic.name, "dst": "Comics/Qualified Comic - Issue 001 (2016).cbz", "action": "clean",
+                 "type": "comic", "title": "Qualified Comic - Issue 001 (2016)",
+                 "evidence": [{"source": "rendered_page", "page": 1, "text": "QUALIFIED COMIC\n#1\n2016"}]}
+    manifest.write_text(json.dumps([row, comic_row]), encoding="utf-8")
     cli("render_pages", "--inventory", run / "inventory.json", "--source", source, "-o", run / "pages")
     cli("preview", "--run-dir", run)
     digest = json.loads((run / "preview.json").read_text(encoding="utf-8")).get("digest")
@@ -62,14 +75,25 @@ def _check_workflow(candidate: Path, working: Path, env: dict[str, str]) -> None
 
     audit = json.loads((run / "audit.json").read_text(encoding="utf-8"))
     rows = json.loads(report.read_text(encoding="utf-8"))
+    book = next((r for r in rows if r.get("src") == original.name), {})
     after = sha256(cleaned.read_bytes()).hexdigest()
     with pymupdf.open(cleaned) as document:
         title = document.metadata["title"]
     if (audit.get("problems") != [] or done.exists() or sha256(original.read_bytes()).hexdigest() != before
-            or after == before or title != "Qualified" or len(rows) != 1
-            or rows[0].get("ok") is not True or rows[0].get("outcome") != "verified"
-            or rows[0].get("source_sha256") != before or rows[0].get("output_sha256") != after):
+            or after == before or title != "Qualified"
+            or book.get("ok") is not True or book.get("outcome") != "verified"
+            or book.get("source_sha256") != before or book.get("output_sha256") != after):
         raise OSError("Retain-mode qualification failed: audit, metadata or hashes did not match")
+    try:
+        with zipfile.ZipFile(output / comic_row["dst"]) as archive:
+            same_page = archive.read("page1.png") == page
+            tag = etree.fromstring(archive.read("ComicInfo.xml"))
+    except (OSError, KeyError, zipfile.BadZipFile, etree.XMLSyntaxError):
+        same_page, tag = False, None
+    tags = {name: tag.findtext(name) for name in ("Series", "Number", "Year")} if tag is not None else {}
+    if (len(rows) != 2 or any(r.get("ok") is not True or r.get("outcome") != "verified" for r in rows)
+            or not same_page or tags != {"Series": "Qualified Comic", "Number": "1", "Year": "2016"}):
+        raise OSError("Retain-mode qualification failed: the comic archive was not cleaned as approved")
 
 
 def verify_release(candidate: Path, working: Path) -> None:

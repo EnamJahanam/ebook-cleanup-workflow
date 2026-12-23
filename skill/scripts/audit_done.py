@@ -14,7 +14,8 @@ from run_state import require_current
 from common import FORMATS, announce, iter_ebooks, load_json, save_json
 from preflight import library_path
 from report_output import json_destination, publish_locked
-from run_state import Events, approved_plan, load_config, matches, run_directory, run_lock, source_paths
+from run_state import (Events, approved_plan, load_config, matches, run_directory, run_formats, run_lock,
+                       source_paths)
 from verification_run import output_matches, report_index
 
 
@@ -123,11 +124,13 @@ def audit_run(directory, config, manifest, rows):
         result["unprocessed_source"] = sorted(source_paths(config) - set(index))
         if output.is_dir():
             result["unexpected_output"] = sorted(
-                {p.relative_to(output).as_posix() for p in iter_ebooks(output)} - expected_output
+                {p.relative_to(output).as_posix() for p in iter_ebooks(output, formats=run_formats(config))}
+                - expected_output
             )
         if done and done.is_dir():
             result["orphan_done"] = sorted(
-                {p.relative_to(done).as_posix() for p in iter_ebooks(done)} - expected_done
+                {p.relative_to(done).as_posix() for p in iter_ebooks(done, formats=run_formats(config))}
+                - expected_done
             )
         result["problems"] = [f"{key}: {len(values)}" for key, values in result.items()
                               if values and key != "orphan_done"]

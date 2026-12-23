@@ -1,9 +1,14 @@
 import shutil
+import zipfile
 
 import pymupdf as fitz
 import pytest
+import rarfile
 
 from apply import apply_manifest
+from comic_archive import open_archive, write_cbz
+from comic_info import planned_tags, write_tag
+from test_comic_archive import cbz, no_tool, picture, stored_rar
 from verify import verify_file, verify_manifest
 
 
@@ -286,3 +291,87 @@ def test_verify_rejects_removals_unless_approved_per_store(tmp_path):
         changes = result["keyword_changes"][store]
         assert changes["removed"] == ["private", "ISSN 0317-8471"] and changes["added"] == ["T3"]
         assert changes["issn_removed"] == ["0317-8471"]
+
+
+ROW = {"src": "a.cbz", "dst": "Comics/Saga - Issue 012 (2016).cbz", "action": "clean", "type": "comic",
+       "title": "Saga - Issue 012 (2016)", "author": "Brian K. Vaughan", "publisher": "Image"}
+OLD_TAG = b"<ComicInfo><Series>Old</Series><Summary>Kept.</Summary><Vendor>x</Vendor></ComicInfo>"
+
+def comic_pair(tmp_path, source_entries, row=ROW, name="a.cbz", data=None):
+    src = tmp_path / name
+    src.write_bytes(data) if data else cbz(src, source_entries)
+    dst = tmp_path / "out.cbz"
+    with open_archive(src) as archive:
+        old = archive.read(archive.tag) if archive.tag else None
+        write_cbz(archive, dst, write_tag(old, planned_tags(row)))
+    return src, dst
+
+def rewrite(dst, change):
+    """Rebuild the output zip with one deliberate fault."""
+    with zipfile.ZipFile(dst) as archive:
+        entries = [(info.filename, archive.read(info)) for info in archive.infolist()]
+    dst.unlink()
+    cbz(dst, change(entries))
+
+PAGES = [("p1.png", picture((1, 1, 1))), ("p2.png", picture((2, 2, 2))), ("ComicInfo.xml", OLD_TAG), ("Thumbs.db", b"t")]
+
+def test_a_cleaned_comic_archive_verifies(tmp_path):
+    src, dst = comic_pair(tmp_path, PAGES)
+    result = verify_file(src, dst, ROW)
+    assert result["ok"] and result["outcome"] == "verified", result["problems"]
+    assert result["field_status"] == {"title": "confirmed", "author": "confirmed", "publisher": "confirmed",
+                                      "date": "skipped", "subject": "skipped", "keywords": "skipped",
+                                      "isbn": "skipped", "issn": "skipped"}
+    assert result["content_checks"]["comic_entries"] == 3 and result["content_checks"]["comic_pages"] == [2, 2]
+    assert result["observed_before"]["title"] == "Old" and result["observed_after"]["title"] == "Saga"
+    assert result["observed_after"]["comic_info"]["Summary"] == "Kept."
+
+def test_a_stored_rar_verifies_against_its_zip(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    src, dst = comic_pair(tmp_path, None, name="a.cbr", data=stored_rar(PAGES[:2]))
+    assert verify_file(src, dst, dict(ROW, src="a.cbr"))["ok"]
+
+@pytest.mark.parametrize("fault, problem", [
+    (lambda e: [(n, d + b"x" if n == "p2.png" else d) for n, d in e], "comic entry changed: p2.png"),
+    (lambda e: [x for x in e if x[0] != "Thumbs.db"], "comic entry missing: Thumbs.db"),
+    (lambda e: [e[1], e[0], *e[2:]], "comic entries are in a different order"),
+    (lambda e: [("extra.png", b"x"), *e], "comic entry added: extra.png"),
+    (lambda e: [x for x in e if x[0] != "ComicInfo.xml"], "output has no top-level ComicInfo.xml"),
+    (lambda e: [(n, d.replace(b"Saga", b"Sago") if n == "ComicInfo.xml" else d) for n, d in e], "ComicInfo title mismatch"),
+    (lambda e: [(n, d.replace(b"<Vendor>x</Vendor>", b"") if n == "ComicInfo.xml" else d) for n, d in e],
+     "ComicInfo.xml fields this tool does not set changed")])
+def test_a_faulty_comic_output_fails(tmp_path, fault, problem):
+    src, dst = comic_pair(tmp_path, PAGES)
+    rewrite(dst, fault)
+    result = verify_file(src, dst, ROW)
+    assert not result["ok"] and any(problem in text for text in result["problems"]), result["problems"]
+
+def test_formats_must_still_match_outside_the_one_exception(tmp_path):
+    row = dict(ROW, src="a.cbr")
+    src, dst = comic_pair(tmp_path, PAGES, row, name="a.cbr")        # a zip inside, named .cbr
+    assert verify_file(src, dst, row)["ok"]
+    assert "source and output ebook formats differ" in verify_file(src, dst, dict(row, action="copy_only"))["problems"]
+    renamed = dst.with_suffix(".cbr"); dst.rename(renamed)
+    assert "source and output ebook formats differ" in verify_file(src, renamed, row)["problems"]
+
+def test_a_byte_copy_named_cbz_is_not_a_conversion(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    src = tmp_path / "a.cbr"; src.write_bytes(stored_rar(PAGES[:2]))
+    dst = tmp_path / "out.cbz"; dst.write_bytes(src.read_bytes())
+    assert "output is not a zip" in verify_file(src, dst, dict(ROW, src="a.cbr"))["problems"]
+
+
+def test_an_output_that_gains_a_second_writer_fails(tmp_path):
+    src, dst = comic_pair(tmp_path, PAGES)
+    rewrite(dst, lambda e: [(n, d.replace(b"</ComicInfo>", b"<Writer>Someone Else</Writer></ComicInfo>")
+                             if n == "ComicInfo.xml" else d) for n, d in e])
+    result = verify_file(src, dst, ROW)
+    assert not result["ok"] and "ComicInfo.xml fields this tool does not set changed" in result["problems"]
+
+def test_a_source_with_two_writers_keeps_the_second(tmp_path):
+    two = b"<ComicInfo><Writer>Old</Writer><Writer>Second</Writer></ComicInfo>"
+    src, dst = comic_pair(tmp_path, [PAGES[0], ("ComicInfo.xml", two)])
+    result = verify_file(src, dst, ROW)
+    assert result["ok"], result["problems"]
+    with zipfile.ZipFile(dst) as archive:
+        assert b"<Writer>Second</Writer>" in archive.read("ComicInfo.xml")

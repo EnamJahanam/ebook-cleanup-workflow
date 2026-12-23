@@ -5,7 +5,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from common import announce, file_hashes, iter_ebooks, save_json
+from comic_archive import open_archive
+from comic_info import read_tag
+from common import COMIC_FORMATS, announce, file_hashes, iter_ebooks, save_json
 from metadata import read_epub_meta, read_pdf_meta, resolve_ebook_meta
 from preflight import library_path, require_record_path, resolved_roots
 from run_state import initialize
@@ -33,6 +35,12 @@ def inventory_dir(source: Path, excluded=()) -> list[dict]:
                     entry.update(read_pdf_meta(path))
                 elif entry["ext"] == ".epub":
                     entry["epub_meta"] = read_epub_meta(path)
+                elif entry["ext"] in COMIC_FORMATS:
+                    with open_archive(path) as archive:
+                        tag = archive.read(archive.tag) if archive.tag else None
+                        fields, tag_error = read_tag(tag)
+                        entry.update(pages=len(archive.pages), container=archive.container,
+                                     comic_info=fields, comic_info_error=tag_error)
             except Exception as exc:  # A readable but damaged file can be copied for review.
                 entry["error"] = entry["metadata_error"] = str(exc)
         entries.append(entry)

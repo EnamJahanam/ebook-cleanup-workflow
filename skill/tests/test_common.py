@@ -2,7 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from common import edge_positions, isbn13, issn8, md5_file, safe_join
+from common import BOOK_FORMATS, edge_positions, isbn13, issn8, iter_ebooks, md5_file, safe_join
+
+
+def test_comic_formats_are_listed_unless_the_caller_narrows_them(tmp_path):
+    for name in ("a.pdf", "b.cbz", "c.CBR", "d.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    assert [p.name for p in iter_ebooks(tmp_path)] == ["a.pdf", "b.cbz", "c.CBR"]
+    assert [p.name for p in iter_ebooks(tmp_path, formats=BOOK_FORMATS)] == ["a.pdf"]
 
 
 def test_isbn13_valid_13():

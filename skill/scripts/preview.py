@@ -10,7 +10,8 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from common import announce, load_json, save_json, sha256_file
+from comic_info import comic_archives
+from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
 from metadata import keyword_changes, proposed_keywords, read_pdf_stores
 from preflight import library_path, checked_target, check_collisions
 from archive_metadata import capture_mtime
@@ -26,13 +27,13 @@ def visual_evidence(directory, entries):
     counted = {item["path"].replace("\\", "/") for item in inventory if item.get("pages")}
     records = []
     for row in sorted(entries, key=lambda item: item["src"]):
-        if not row["src"].lower().endswith(".pdf"):
+        if not row["src"].lower().endswith((".pdf", *COMIC_FORMATS)):
             continue
         path = render_record_path(root, row["src"])
         if not path.exists():
             continue
         if row["src"] not in counted:
-            # Inventory could not read this PDF's pages, so no picture of it can be validated.
+            # Inventory could not read this PDF's or comic archive's pages, so no picture of it can be validated.
             # Ignoring it keeps one stray render from rejecting every other picture.
             continue
         record = load_json(path)
@@ -66,9 +67,12 @@ def title_check(source, row):
     except Exception as exc:
         return None, [unreadable.format(src, exc)]
     try:
-        path = library_path(source, src)
-        book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
-                     else epub_pages_text(path, row.get("epub_rootfile")))
+        if src.lower().endswith(tuple(COMIC_FORMATS)):
+            book_text = []          # a comic archive has no text layer: only the page readings count
+        else:
+            path = library_path(source, src)
+            book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
+                         else epub_pages_text(path, row.get("epub_rootfile")))
         check = check_row(row, book_text, read_text)
         missing = unproven(check)
     except Exception as exc:
@@ -158,16 +162,20 @@ def preview(directory, config, manifest):
         diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
                             "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
-                            "before": item.get("epub_meta") or item.get("meta", {}),
+                            "before": (item.get("comic_info", {}) if src.lower().endswith(tuple(COMIC_FORMATS))
+                                       else item.get("epub_meta") or item.get("meta", {})),
                             "proposed": proposed, "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
                             "evidence": row.get("evidence", {}),
                             "original": str(done / src) if archive else str(source / src),
                             "source_sha256": row["source_sha256"]})
     if config["schema_version"] == 2:
         payload["title_checks"] = title_checks
+        comics = comic_archives(entries, inventory)
+        if comics:
+            payload["comic_archives"] = comics
         pictured = {record["src"] for record in payload["visual_evidence"]}
         conflicts.extend(f"No page picture: {row['src']}. Render a page before approval." for row in entries
-                         if is_checked(row) and row["src"].lower().endswith(".pdf")
+                         if is_checked(row) and row["src"].lower().endswith((".pdf", *COMIC_FORMATS))
                          and row["src"] not in pictured)
     try:
         check_collisions(archive_paths)
@@ -205,6 +213,7 @@ def html_preview(record, run_dir=None):
 
     html_rows = []
     rendered = {r["src"]: r["pages"] for r in record["payload"].get("visual_evidence", [])}
+    comics = {c.get("src"): c for c in record["payload"].get("comic_archives", [])}
     for row in record["rows"]:
         evidence = row.get("evidence")
         reading = {}
@@ -223,6 +232,14 @@ def html_preview(record, run_dir=None):
         kind = f'<br>Type: {escape(row["type"])}' if row.get("type") else ""
         reason = row.get("proposed", {}).get("title_reason")
         reason = f'<p>title_reason: {escape(reason)}</p>' if reason else ""
+        comic = comics.get(row["src"])
+        if comic is not None:
+            # Every comic key is read with .get, so a preview.json from before comic archives still renders.
+            reason += f'<p>Pages: {escape(comic.get("pages"))}</p>'
+            if comic.get("tags"):
+                tags = "; ".join(f"{name}: {value}" for name, value in comic["tags"].items())
+                reason += f'<p>ComicInfo tags: {escape(tags)}</p>'
+            reason += "".join(f"<p>{escape(note)}</p>" for note in comic.get("notes", []))
         identifiers = ""
         if row["isbn_candidates"] or row["accepted_isbn"]:
             identifiers = (f'Candidate ISBNs {escape(", ".join(row["isbn_candidates"]) or "—")}<br>'

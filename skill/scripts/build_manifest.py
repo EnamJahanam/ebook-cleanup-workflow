@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path, PurePosixPath
 
-from common import announce, isbn13, issn8, load_json, save_json, text_key
+from common import COMIC_FORMATS, announce, isbn13, issn8, load_json, save_json, text_key
 from lookup_isbn import compare_record, edition_key
 from metadata import creators_agree, split_creators
 from preflight import DEVICE, destination_key
@@ -233,6 +233,16 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             entry.update(action="hold", reason=item.get("read_error") or "No reliable source SHA-256")
             continue
         entry["dst"] = _review_destination(path)
+        if ext in COMIC_FORMATS:
+            if error := item.get("metadata_error") or item.get("error"):
+                entry["reason"] = f"Comic archive is not usable: {error}"
+                continue
+            entry.update(type="comic", action="clean", title=stem,
+                         dst=f"Comics/{_portable_component(stem)}.cbz",
+                         reason="Comic archive. Confirm the series, number and year from the cover.")
+            if comic_info := item.get("comic_info"):
+                entry["evidence"].append({"source": "comic_info", "fields": comic_info})
+            continue
         if error := item.get("metadata_error") or item.get("error"):
             entry["reason"] = f"Unable to read document metadata: {error}"
             continue

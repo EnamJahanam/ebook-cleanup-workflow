@@ -2,16 +2,31 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
-from common import announce, load_json, sha256_file
-from metadata import resolve_ebook_meta, write_epub_meta, write_kindle_meta, write_pdf_meta
+from comic_archive import open_archive, write_cbz
+from comic_info import planned_tags, write_tag
+from common import COMIC_FORMATS, announce, load_json, sha256_file
+from metadata import _sibling_temp, resolve_ebook_meta, write_epub_meta, write_kindle_meta, write_pdf_meta
 from preflight import checked_target, library_path, validate_batch
 from publish import discard_recorded_stage, publish_new, staged_copy
 from report_output import log_destination, publish_locked
 from run_state import (Events, approved_plan, claim_output, load_config, matches, prepare, recorded_tool, run_directory,
                        run_lock, source_paths, require_current)
+
+
+def _write_comic(source_path, staged, row):
+    """Replace the staged copy with a zip of the original's entries and the approved tags."""
+    temp = _sibling_temp(staged)
+    try:
+        with open_archive(source_path) as archive:
+            old = archive.read(archive.tag) if archive.tag else None
+            write_cbz(archive, temp, write_tag(old, planned_tags(row)))
+        os.replace(temp, staged)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, events=None,
@@ -93,7 +108,9 @@ def apply_manifest(manifest, src_root, out_root, ebook_meta, dry_run=False, *, e
                 if sha256_file(staged) != original_hash:
                     raise ValueError("source changed during copy")
                 if row["action"] == "clean":
-                    if staged.suffix.lower() == ".pdf":
+                    if source_path.suffix.lower() in COMIC_FORMATS:
+                        _write_comic(source_path, staged, row)
+                    elif staged.suffix.lower() == ".pdf":
                         write_pdf_meta(staged, row)
                     elif staged.suffix.lower() == ".epub":
                         write_epub_meta(staged, row)

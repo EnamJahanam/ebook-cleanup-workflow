@@ -1,9 +1,15 @@
+import PIL
 import pymupdf as fitz
 import pytest
+import rarfile
+from PIL import Image
 
+import render_pages
 import render_pages as renderer
 from common import load_json, sha256_file
-from render_pages import parse_page_spec, pages_needing_attention, render_pages, render_record_path
+from inventory import inventory_dir
+from render_pages import parse_page_spec, pages_needing_attention, render_record_path
+from test_comic_archive import cbz, no_tool, picture, stored_rar
 
 
 def make_pdf(tmp_path):
@@ -36,7 +42,7 @@ def test_pages_needing_attention_flags_blank_and_garbage(tmp_path):
 def test_render_pages_writes_pngs(tmp_path):
     p = make_pdf(tmp_path)
     out = tmp_path / "pages"
-    written = render_pages(p, [1, 2], out, dpi=50)
+    written = render_pages.render_pages(p, [1, 2], out, dpi=50)
     assert [w.name for w in written] == ["scan - page 001.png", "scan - page 002.png"]
     assert written[0].read_bytes().startswith(b"\x89PNG")
 
@@ -44,10 +50,10 @@ def test_render_pages_writes_pngs(tmp_path):
 def test_render_pages_auto_and_range_guard(tmp_path):
     p = make_pdf(tmp_path)
     out = tmp_path / "pages"
-    written = render_pages(p, None, out, dpi=50, auto=True)
+    written = render_pages.render_pages(p, None, out, dpi=50, auto=True)
     assert len(written) == 2                       # only pages 2 and 3
     with pytest.raises(ValueError, match="page numbers"):
-        render_pages(p, [99], out, dpi=50)
+        render_pages.render_pages(p, [99], out, dpi=50)
 
 
 def test_auto_respects_limit(tmp_path):
@@ -57,7 +63,7 @@ def test_auto_respects_limit(tmp_path):
         doc.new_page()
     doc.save(p)
     doc.close()
-    written = render_pages(p, None, tmp_path / "out", dpi=50, auto=True, limit=2)
+    written = render_pages.render_pages(p, None, tmp_path / "out", dpi=50, auto=True, limit=2)
     assert len(written) == 2                       # never renders the whole document
 
 
@@ -82,13 +88,13 @@ def test_render_auto_records_scan_limit_and_explicit_pages_are_respected(tmp_pat
     p = make_pdf(tmp_path)
     root = tmp_path / "pages"
     source_path = "sub/scan.pdf"
-    written = render_pages(p, None, root, source_path=source_path, scan_limit=1, dpi=50)
+    written = render_pages.render_pages(p, None, root, source_path=source_path, scan_limit=1, dpi=50)
     assert [path.name for path in written] == ["scan - page 001.png"]
     record_path = render_record_path(root, source_path)
     auto = load_json(record_path)
     assert auto["truncated"] and auto["pages_inspected"] == 1
     assert auto["settings"]["dpi"] == 50
-    render_pages(p, "3", root, source_path=source_path, scan_limit=1, dpi=50)
+    render_pages.render_pages(p, "3", root, source_path=source_path, scan_limit=1, dpi=50)
     explicit = load_json(record_path)
     assert not explicit["truncated"] and explicit["pages_inspected"] == 0 and explicit["scan_limit"] is None
     # Compatible settings keep the auto page; the diagnostics describe only the latest request.
@@ -106,7 +112,7 @@ def test_equal_basenames_in_different_folders_keep_their_images(tmp_path):
             doc[0].insert_text((72, 120), f"Document {sub}")
             doc.saveIncr()
         source_path = f"{sub}/scan.pdf"
-        paths.extend(render_pages(p, [1], root, source_path=source_path, dpi=50))
+        paths.extend(render_pages.render_pages(p, [1], root, source_path=source_path, dpi=50))
         index = render_record_path(root, source_path)
         record = load_json(index)
         assert record["src"] == source_path
@@ -127,15 +133,15 @@ def test_preview_reuse_checks_pdf_digest_page_and_dpi(tmp_path, monkeypatch):
         return save(page, path, dpi)
 
     monkeypatch.setattr(renderer, "_save_preview", record_call)
-    first = render_pages(p, [1], root, dpi=50)
-    assert render_pages(p, [1], root, dpi=50) == first
-    render_pages(p, [1, 2], root, dpi=50)
-    changed_dpi = render_pages(p, [1], root, dpi=75)
+    first = render_pages.render_pages(p, [1], root, dpi=50)
+    assert render_pages.render_pages(p, [1], root, dpi=50) == first
+    render_pages.render_pages(p, [1, 2], root, dpi=50)
+    changed_dpi = render_pages.render_pages(p, [1], root, dpi=75)
     assert changed_dpi != first
     with fitz.open(p) as doc:
         doc[0].insert_text((72, 120), "New document revision")
         doc.saveIncr()
-    assert render_pages(p, [1], root, dpi=50) != first
+    assert render_pages.render_pages(p, [1], root, dpi=50) != first
     assert calls == [(1, 50), (2, 50), (1, 75), (1, 50)]
 
 
@@ -148,7 +154,7 @@ def test_invalid_page_requests_are_rejected(spec):
 @pytest.mark.parametrize("option", ["dpi", "limit", "scan_limit"])
 def test_renderer_requires_positive_parameters(tmp_path, option):
     with pytest.raises(ValueError, match="positive integers"):
-        render_pages(make_pdf(tmp_path), None, tmp_path / "pages", **{option: 0})
+        render_pages.render_pages(make_pdf(tmp_path), None, tmp_path / "pages", **{option: 0})
 
 
 @pytest.mark.parametrize("change", ["missing", "both", "dpi", "duplicate", "traversal", "added", "removed"])
@@ -161,7 +167,7 @@ def test_rendered_evidence_must_match_approval_at_publication(tmp_path, change):
     root = run.run / "pages"
     src = run.src.name
     def render(dpi):
-        return render_pages(run.src, [1], root, dpi=dpi, source_path=src)[0]
+        return render_pages.render_pages(run.src, [1], root, dpi=dpi, source_path=src)[0]
 
     if change != "added":
         image = render(50)
@@ -202,7 +208,7 @@ def test_missing_cited_image_prevents_preview_and_omits_link(tmp_path):
     assert read(run.run / "preview.json")["conflicts"]
     html = run.run / "reports" / "preview.html"
     assert "<img src=" not in html.read_text(encoding="utf-8")
-    render_pages(run.src, [1], run.run / "pages", dpi=50, source_path=run.src.name)
+    render_pages.render_pages(run.src, [1], run.run / "pages", dpi=50, source_path=run.src.name)
     run.approve()
     assert '<img src="../pages/' in html.read_text(encoding="utf-8")
 
@@ -213,7 +219,7 @@ def test_restore_uses_frozen_evidence_without_cache(tmp_path):
 
     run = Run(tmp_path, "frozen")
     root = run.run / "pages"
-    render_pages(run.src, [1], root, dpi=50, source_path=run.src.name)
+    render_pages.render_pages(run.src, [1], root, dpi=50, source_path=run.src.name)
     run.archive()
     shutil.rmtree(root)
     assert run.recover("restore", "--execute", "--src", run.src.name)[0] == 0
@@ -222,10 +228,10 @@ def test_restore_uses_frozen_evidence_without_cache(tmp_path):
 
 def test_r10_incremental_pages_survive(tmp_path):
     from common import load_json
-    from render_pages import render_pages, render_record_path
+    from render_pages import render_record_path
     src, root = make_pdf(tmp_path), tmp_path / "pages"
     for request in ("1", "2", "2"):
-        render_pages(src, request, root, source_path="scan.pdf", dpi=50)
+        render_pages.render_pages(src, request, root, source_path="scan.pdf", dpi=50)
     rows = load_json(render_record_path(root, "scan.pdf"))["pages"]
     assert [item["page"] for item in rows] == [1, 2]
 
@@ -240,8 +246,8 @@ def test_r10_overlap_returns_requested_paths_and_reuses_images(tmp_path, monkeyp
     save = renderer._save_preview
     monkeypatch.setattr(renderer, "_save_preview", lambda page, path, dpi: (calls.append(page.number + 1),
                                                                              save(page, path, dpi)))
-    render_pages(p, "1-2", root, source_path="scan.pdf", dpi=50)
-    written = render_pages(p, "2-3", root, source_path="scan.pdf", dpi=50)
+    render_pages.render_pages(p, "1-2", root, source_path="scan.pdf", dpi=50)
+    written = render_pages.render_pages(p, "2-3", root, source_path="scan.pdf", dpi=50)
     assert [path.name for path in written] == ["scan - page 002.png", "scan - page 003.png"]
     assert r10_pages(root) == [1, 2, 3] and calls == [1, 2, 3]
 
@@ -249,12 +255,12 @@ def test_r10_overlap_returns_requested_paths_and_reuses_images(tmp_path, monkeyp
 @pytest.mark.parametrize("change", ["dpi", "bytes"])
 def test_r10_changed_settings_or_source_start_a_new_record(tmp_path, change):
     p, root = make_pdf(tmp_path), tmp_path / "pages"
-    old, = render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
+    old, = render_pages.render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
     if change == "bytes":
         with fitz.open(p) as doc:
             doc[0].insert_text((72, 120), "New revision")
             doc.saveIncr()
-    render_pages(p, "2", root, source_path="scan.pdf", dpi=75 if change == "dpi" else 50)
+    render_pages.render_pages(p, "2", root, source_path="scan.pdf", dpi=75 if change == "dpi" else 50)
     record = load_json(render_record_path(root, "scan.pdf"))
     assert [item["page"] for item in record["pages"]] == [2]
     assert record["source_sha256"] == sha256_file(p) and old.is_file()
@@ -263,7 +269,7 @@ def test_r10_changed_settings_or_source_start_a_new_record(tmp_path, change):
 @pytest.mark.parametrize("damage", ["missing", "bytes", "header"])
 def test_r10_damaged_carried_page_fails_until_requested_again(tmp_path, damage):
     p, root = make_pdf(tmp_path), tmp_path / "pages"
-    image, = render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
+    image, = render_pages.render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
     before = render_record_path(root, "scan.pdf").read_bytes()
     if damage == "missing":
         image.unlink()
@@ -272,9 +278,9 @@ def test_r10_damaged_carried_page_fails_until_requested_again(tmp_path, damage):
     else:
         image.write_bytes(b"GIF89a" + image.read_bytes()[6:])
     with pytest.raises(ValueError, match="Request page 1 again"):
-        render_pages(p, "2", root, source_path="scan.pdf", dpi=50)
+        render_pages.render_pages(p, "2", root, source_path="scan.pdf", dpi=50)
     assert render_record_path(root, "scan.pdf").read_bytes() == before
-    render_pages(p, "1-2", root, source_path="scan.pdf", dpi=50)
+    render_pages.render_pages(p, "1-2", root, source_path="scan.pdf", dpi=50)
     assert r10_pages(root) == [1, 2] and image.read_bytes().startswith(b"\x89PNG")
 
 
@@ -282,7 +288,7 @@ def test_r10_damaged_carried_page_fails_until_requested_again(tmp_path, damage):
 def test_r10_damaged_record_is_never_merged(tmp_path, edit):
     from common import save_json
     p, root = make_pdf(tmp_path), tmp_path / "pages"
-    render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
+    render_pages.render_pages(p, "1", root, source_path="scan.pdf", dpi=50)
     record_path = render_record_path(root, "scan.pdf")
     record = load_json(record_path)
     page = record["pages"][0]
@@ -299,7 +305,7 @@ def test_r10_damaged_record_is_never_merged(tmp_path, edit):
             page["page"] = 99
         save_json(record, record_path)
     with pytest.raises(ValueError, match="damaged render record"):
-        render_pages(p, "2", root, source_path="scan.pdf", dpi=50)
+        render_pages.render_pages(p, "2", root, source_path="scan.pdf", dpi=50)
 
 
 def test_r10_simultaneous_requests_keep_both_pages(tmp_path, monkeypatch):
@@ -318,7 +324,7 @@ def test_r10_simultaneous_requests_keep_both_pages(tmp_path, monkeypatch):
     errors = []
     def request(spec):
         try:
-            render_pages(p, spec, root, source_path="scan.pdf", dpi=50)
+            render_pages.render_pages(p, spec, root, source_path="scan.pdf", dpi=50)
         except Exception as exc:  # reported below
             errors.append(exc)
     first = threading.Thread(target=request, args=("1",))
@@ -342,7 +348,7 @@ def test_r10_same_stem_in_two_folders_accumulates_separately(tmp_path):
         p = folder / "scan.pdf"
         if not p.exists():
             make_pdf(folder)
-        render_pages(p, spec, root, source_path=f"{sub}/scan.pdf", dpi=50)
+        render_pages.render_pages(p, spec, root, source_path=f"{sub}/scan.pdf", dpi=50)
     assert r10_pages(root, "a/scan.pdf") == [1, 3] and r10_pages(root, "b/scan.pdf") == [2]
 
 
@@ -366,16 +372,16 @@ def test_r10_pages_rendered_separately_are_cited_and_approved(tmp_path, monkeypa
     run.row["evidence"] += [{"source": "rendered_page", "page": 1}, {"source": "rendered_page", "page": 2}]
     save_json([run.row], run.man)
     root = run.run / "pages"
-    render_pages(run.src, "1", root, dpi=50, source_path=run.src.name)
+    render_pages.render_pages(run.src, "1", root, dpi=50, source_path=run.src.name)
     call(preview, "--run-dir", run.run, expect=1)
-    render_pages(run.src, "2", root, dpi=50, source_path=run.src.name)
+    render_pages.render_pages(run.src, "2", root, dpi=50, source_path=run.src.name)
     run.approve()
     frozen, = read(run.run / "approved.json")["payload"]["visual_evidence"]
     assert [page["page"] for page in frozen["pages"]] == [1, 2]
     run.publish()
     assert run.dst.is_file()
     # A later render with other settings replaces the cache but not the frozen approval.
-    render_pages(run.src, "1", root, dpi=75, source_path=run.src.name)
+    render_pages.render_pages(run.src, "1", root, dpi=75, source_path=run.src.name)
     assert run.recover("status")[0] == 0
 
 
@@ -426,7 +432,7 @@ def test_batch_page_merges_with_a_later_request(tmp_path):
     from render_pages import render_inventory
     source, out = library(tmp_path, pdfs=["a.pdf"], pages=3)
     render_inventory(inventory_dir(source), source, out)
-    render_pages(source / "a.pdf", "2-3", out, source_path="a.pdf")
+    render_pages.render_pages(source / "a.pdf", "2-3", out, source_path="a.pdf")
     assert [p["page"] for p in load_json(render_record_path(out, "a.pdf"))["pages"]] == [1, 2, 3]
 
 
@@ -444,3 +450,67 @@ def test_batch_does_not_render_a_pdf_inventory_could_not_read(tmp_path):
     written, failures = render_inventory(items, source, out)
     assert written == [] and failures == ["FAIL a.pdf: inventory could not read this PDF"]
     assert not render_record_path(out, "a.pdf").exists()
+
+
+def png_size(path):
+    with Image.open(path) as image:
+        return image.size, image.mode
+
+def test_a_comic_page_picture_is_the_page_itself(tmp_path):
+    src = cbz(tmp_path / "Saga.cbz", [("p2.webp", picture((1, 2, 3), (30, 40), "WEBP")), ("p1.jpg", picture(kind="JPEG"))])
+    first, second = render_pages.render_pages(src, [1, 2], tmp_path / "pages", source_path="in/Saga.cbz")
+    assert (first.name, second.name) == ("Saga - page 001.png", "Saga - page 002.png")
+    assert png_size(first) == ((8, 12), "RGB") and png_size(second) == ((30, 40), "RGB")
+    record = load_json(render_pages.render_record_path(tmp_path / "pages", "in/Saga.cbz"))
+    assert record["settings"] == {"image": "page", "max_pixels": render_pages.MAX_PIXELS, "colorspace": "RGB",
+                                  "alpha": False, "pillow": PIL.__version__}
+    assert [page["page"] for page in record["pages"]] == [1, 2]
+
+def test_a_comic_page_defaults_to_the_cover_and_a_later_request_merges(tmp_path):
+    src = cbz(tmp_path / "a.cbz", [(f"p{n}.png", picture((n, n, n))) for n in range(1, 6)])
+    render_pages.render_pages(src, None, tmp_path / "pages", source_path="a.cbz")
+    render_pages.render_pages(src, "4-5", tmp_path / "pages", source_path="a.cbz")
+    record = load_json(render_pages.render_record_path(tmp_path / "pages", "a.cbz"))
+    assert [page["page"] for page in record["pages"]] == [1, 4, 5]
+
+def test_a_large_comic_page_is_scaled_down_and_keeps_its_shape(tmp_path, monkeypatch):
+    monkeypatch.setattr(render_pages, "MAX_PIXELS", 5000)
+    src = cbz(tmp_path / "a.cbz", [("p1.png", picture(size=(200, 100)))])
+    path, = render_pages.render_pages(src, [1], tmp_path / "pages", source_path="a.cbz")
+    (width, height), _ = png_size(path)
+    assert width * height <= 5000 and width == 2 * height
+
+def test_comic_page_failures_name_the_page(tmp_path, monkeypatch):
+    src = cbz(tmp_path / "a.cbz", [("p1.png", b"not a picture"), ("p2.png", picture())])
+    with pytest.raises(ValueError, match="page 1 cannot be decoded"):
+        render_pages.render_pages(src, [1], tmp_path / "pages", source_path="a.cbz")
+    with pytest.raises(ValueError, match="page numbers must be between 1 and 2"):
+        render_pages.render_pages(src, [3], tmp_path / "pages", source_path="a.cbz")
+    with pytest.raises(ValueError, match="--auto is for PDFs"):
+        render_pages.render_pages(src, None, tmp_path / "pages", auto=True, source_path="a.cbz")
+    monkeypatch.setattr(render_pages, "MAX_PAGE_BYTES", 10)
+    with pytest.raises(ValueError, match="page 2 is larger than 10 bytes"):
+        render_pages.render_pages(src, [2], tmp_path / "pages", source_path="a.cbz")
+
+def test_batch_renders_the_cover_and_the_last_three_pages_of_a_comic(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    source = tmp_path / "in"; source.mkdir()
+    cbz(source / "a.cbz", [(f"p{n}.png", picture((n, n, n))) for n in range(1, 9)])
+    (source / "b.cbr").write_bytes(stored_rar([("p1.png", picture()), ("p2.png", picture())]))
+    (source / "c.cbr").write_bytes(stored_rar([("p1.png", picture())], method=0x33))
+    written, failures = render_pages.render_inventory(inventory_dir(source), source, tmp_path / "pages")
+    assert [path.name for path in written] == ["a - page 001.png", "a - page 006.png", "a - page 007.png",
+                                               "a - page 008.png", "b - page 001.png", "b - page 002.png"]
+    assert failures == ["FAIL c.cbr: inventory could not read this comic archive"]
+
+def test_descriptors_keep_pdf_and_comic_settings_apart(tmp_path):
+    src = cbz(tmp_path / "a.cbz", [("p1.png", picture())])
+    render_pages.render_pages(src, [1], tmp_path / "pages", source_path="a.cbz")
+    record = load_json(render_pages.render_record_path(tmp_path / "pages", "a.cbz"))
+    record = {key: record[key] for key in ("src", "source_sha256", "settings", "pages")}
+    rows = [{"src": "a.cbz", "source_sha256": record["source_sha256"]}]
+    inventory = [{"path": "a.cbz", "pages": 1}]
+    render_pages.validate_descriptors([record], rows, inventory)
+    pdf_settings = {"dpi": 150, "colorspace": "RGB", "alpha": False, "annotations": True, "pymupdf": "1.28.2"}
+    with pytest.raises(ValueError, match="invalid render settings"):
+        render_pages.validate_descriptors([dict(record, settings=pdf_settings)], rows, inventory)

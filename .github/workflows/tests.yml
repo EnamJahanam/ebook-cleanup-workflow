@@ -9,6 +9,8 @@ jobs:
   offline:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    env:
+      PDF_CLEANUP_REQUIRE_RAR: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +28,11 @@ jobs:
           cache-dependency-path: |
             skill/requirements.txt
             skill/constraints.txt
+
+      - name: Install a RAR program on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y unar
 
       - name: Install pinned dependencies
         run: |

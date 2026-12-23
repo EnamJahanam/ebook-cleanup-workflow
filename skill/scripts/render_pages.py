@@ -1,8 +1,9 @@
-"""Render PDF pages to PNG so a vision-enabled AI can read image-only documents."""
+"""Render PDF and comic archive pages to PNG so a vision-enabled AI can read image-only documents."""
 from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -12,15 +13,19 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+import PIL
 import pymupdf as fitz
+from PIL import Image
 
-from common import announce, load_json, save_json, sha256_file
+from comic_archive import open_archive
+from common import COMIC_FORMATS, announce, edge_positions, load_json, save_json, sha256_file
 from preflight import library_path
 
 BAD_RATIO = 0.05
 MIN_TEXT = 20
 DEFAULT_SCAN_LIMIT = 40
 MAX_PIXELS = 24_000_000
+MAX_PAGE_BYTES = 200_000_000
 
 
 def parse_page_spec(spec: str, max_page: int | None = None) -> list[int]:
@@ -76,6 +81,14 @@ def _settings(dpi, version):
     return {"dpi": dpi, "colorspace": "RGB", "alpha": False, "annotations": True, "pymupdf": version}
 
 
+def _comic_settings(max_pixels, version):
+    return {"image": "page", "max_pixels": max_pixels, "colorspace": "RGB", "alpha": False, "pillow": version}
+
+
+def _is_comic(src: str) -> bool:
+    return src.lower().endswith(tuple(COMIC_FORMATS))
+
+
 def _cache_key(source_hash, settings):
     return hashlib.sha256(json.dumps([source_hash, settings], sort_keys=True).encode()).hexdigest()
 
@@ -91,13 +104,22 @@ def validate_descriptors(descriptors, entries, inventory):
         if not isinstance(record, dict) or set(record) != {"src", "source_sha256", "settings", "pages"}:
             raise ValueError("invalid rendered evidence record")
         src, digest, settings = record["src"], record["source_sha256"], record["settings"]
-        if (not isinstance(src, str) or src not in rows or not src.lower().endswith(".pdf")
+        comic = isinstance(src, str) and _is_comic(src)
+        if (not isinstance(src, str) or src not in rows or not (src.lower().endswith(".pdf") or comic)
                 or not digest or digest != rows[src]["source_sha256"] or src in rendered):
             raise ValueError(f"invalid or duplicate rendered source: {src}")
-        if (not isinstance(settings, dict) or type(settings.get("dpi")) is not int or settings["dpi"] < 1
-                or not isinstance(settings.get("pymupdf"), str) or not settings["pymupdf"].strip()
-                or settings.get("alpha") is not False or settings.get("annotations") is not True
-                or settings != _settings(settings["dpi"], settings["pymupdf"])):
+        if comic:
+            invalid = (not isinstance(settings, dict) or type(settings.get("max_pixels")) is not int
+                       or settings["max_pixels"] < 1
+                       or not isinstance(settings.get("pillow"), str) or not settings["pillow"].strip()
+                       or settings.get("alpha") is not False
+                       or settings != _comic_settings(settings["max_pixels"], settings["pillow"]))
+        else:
+            invalid = (not isinstance(settings, dict) or type(settings.get("dpi")) is not int or settings["dpi"] < 1
+                       or not isinstance(settings.get("pymupdf"), str) or not settings["pymupdf"].strip()
+                       or settings.get("alpha") is not False or settings.get("annotations") is not True
+                       or settings != _settings(settings["dpi"], settings["pymupdf"]))
+        if invalid:
             raise ValueError(f"invalid render settings: {src}")
         key = _cache_key(digest, settings)
         if not isinstance(record["pages"], list) or not record["pages"]:
@@ -193,14 +215,36 @@ def _save_preview(page, path: Path, dpi: int) -> None:
     if (math.ceil(dimensions.width * dpi / 72) + 1) * (math.ceil(dimensions.height * dpi / 72) + 1) > MAX_PIXELS:
         raise ValueError(f"page {page.number + 1} exceeds the preview pixel limit at {dpi} DPI")
     pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False, annots=True)
+    _write_png(pix.save, path)
+
+
+def _write_png(save, path: Path) -> None:
+    """Write through a temporary file in the same folder, so a picture is never left half written."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=".render-", suffix=".png", delete=False) as stream:
         temporary = Path(stream.name)
     try:
-        pix.save(temporary)
+        save(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _save_comic_page(archive, number: int, path: Path) -> None:
+    """The page picture itself, decoded by Pillow, as RGB and scaled down to at most MAX_PIXELS."""
+    name = archive.pages[number - 1]
+    if archive.size(name) > MAX_PAGE_BYTES:
+        raise ValueError(f"page {number} is larger than {MAX_PAGE_BYTES} bytes")
+    try:
+        with Image.open(io.BytesIO(archive.read(name))) as image:
+            width, height = image.size
+            page = image.convert("RGB")
+        if width * height > MAX_PIXELS:
+            scale = math.sqrt(MAX_PIXELS / (width * height))
+            page = page.resize((max(1, math.floor(width * scale)), max(1, math.floor(height * scale))))
+    except Exception as exc:
+        raise ValueError(f"page {number} cannot be decoded: {exc}") from exc
+    _write_png(lambda temporary: page.save(temporary, "PNG"), path)
 
 
 def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
@@ -211,28 +255,38 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
         raise ValueError("DPI, page limit and scan limit must be positive integers")
     if auto and pages:
         raise ValueError("choose automatic selection or explicit pages")
+    comic = _is_comic(src.name)
+    if comic and auto:
+        raise ValueError("--auto is for PDFs")
     source_path = (source_path or src.as_posix()).replace("\\", "/")
     record_path = render_record_path(out_dir, source_path)
     signature = _file_signature(src)
     source_hash = sha256_file(src)
-    settings = _settings(dpi, fitz.VersionBind)
+    settings = _comic_settings(MAX_PIXELS, PIL.__version__) if comic else _settings(dpi, fitz.VersionBind)
     cache_key = _cache_key(source_hash, settings)
 
-    with _record_lock(record_path), fitz.open(src) as doc:
-        if doc.needs_pass:
-            raise ValueError("PDF is password protected")
-        prior = _prior_pages(record_path, source_path, source_hash, settings, cache_key, src.stem,
-                             doc.page_count)
+    with _record_lock(record_path), (open_archive(src) if comic else fitz.open(src)) as doc:
+        if comic:
+            page_count = len(doc.pages)
+            save = lambda number, path: _save_comic_page(doc, number, path)
+        else:
+            if doc.needs_pass:
+                raise ValueError("PDF is password protected")
+            page_count = doc.page_count
+            save = lambda number, path: _save_preview(doc[number - 1], path, dpi)
+        prior = _prior_pages(record_path, source_path, source_hash, settings, cache_key, src.stem, page_count)
         if isinstance(pages, str):
-            pages = parse_page_spec(pages, doc.page_count)
+            pages = parse_page_spec(pages, page_count)
         inspected = 0
-        automatic = not pages
+        automatic = not pages and not comic
         if automatic:
             selected = pages_needing_attention(doc, limit=limit, scan_limit=scan_limit)
-            inspected = selected[-1] if len(selected) == limit else min(doc.page_count, scan_limit)
-            pages = selected or ([1] if doc.page_count else [])
-        if any(type(page) is not int or not 1 <= page <= doc.page_count for page in pages):
-            raise ValueError(f"page numbers must be between 1 and {doc.page_count}")
+            inspected = selected[-1] if len(selected) == limit else min(page_count, scan_limit)
+            pages = selected or ([1] if page_count else [])
+        elif not pages:
+            pages = [1]          # a comic archive: its cover
+        if any(type(page) is not int or not 1 <= page <= page_count for page in pages):
+            raise ValueError(f"page numbers must be between 1 and {page_count}")
         written = []
         for number in dict.fromkeys(pages):
             relative = f"{cache_key}/{src.stem} - page {number:03d}.png"
@@ -241,7 +295,7 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
                 digest = prior[number]["sha256"]
             else:
                 # A requested page is rendered again when missing or damaged: deliberate regeneration.
-                _save_preview(doc[number - 1], path, dpi)
+                save(number, path)
                 digest = sha256_file(path)
             written.append(path)
             prior[number] = {"page": number, "file": relative, "sha256": digest}
@@ -250,9 +304,9 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
             if path not in written and not _intact(path, item["sha256"]):
                 raise ValueError(f"rendered page {number} changed or is missing: {path}. "
                                  f"Request page {number} again to render it afresh.")
-        truncated = automatic and inspected < doc.page_count
+        truncated = automatic and inspected < page_count
         if _file_signature(src) != signature or sha256_file(src) != source_hash:
-            raise OSError("PDF changed during rendering")
+            raise OSError("comic archive changed during rendering" if comic else "PDF changed during rendering")
         # pages accumulates every compatible request; pages_inspected, truncated and scan_limit
         # describe only this request.
         save_json({"src": source_path, "source_sha256": source_hash, "settings": settings,
@@ -264,24 +318,27 @@ def render_pages(src: Path, pages: list[int] | str | None, out_dir: Path,
 
 def render_inventory(inventory: list[dict], source: Path, out_dir: Path,
                      dpi: int = 150) -> tuple[list[Path], list[str]]:
-    """Render page 1 of every inventoried PDF that could be read, one failure not stopping the rest.
+    """Render page 1 of every inventoried PDF, and the cover and last three pages of every comic archive,
+    that could be read, one failure not stopping the rest.
 
     The batch keeps the default 150 DPI on purpose: a later request for more pages of the same
     book merges into this record only when the DPI is the same."""
     written, failures = [], []
     for item in inventory:
-        if item["ext"] != ".pdf" or item.get("read_error"):
+        comic = item["ext"] in COMIC_FORMATS
+        if (item["ext"] != ".pdf" and not comic) or item.get("read_error"):
             continue
         rel = item["path"].replace("\\", "/")
         if item.get("metadata_error") or not item.get("pages"):
             # Its page count is unknown, so preview would reject the picture and with it every other one.
-            failures.append(f"FAIL {rel}: inventory could not read this PDF")
+            failures.append(f"FAIL {rel}: inventory could not read this {'comic archive' if comic else 'PDF'}")
             continue
         try:
             path = library_path(Path(source), rel)
             if item.get("sha256") and sha256_file(path) != item["sha256"].lower():
                 raise ValueError("changed since inventory")
-            written.extend(render_pages(path, [1], out_dir, dpi, source_path=rel))
+            pages = edge_positions(item["pages"], 1, 3) if comic else [1]
+            written.extend(render_pages(path, pages, out_dir, dpi, source_path=rel))
         except (OSError, OverflowError, RuntimeError, ValueError) as exc:
             failures.append(f"FAIL {rel}: {exc}")
     return written, failures
@@ -300,16 +357,17 @@ def _render_batch(args) -> int:
         announce("\n".join(str(p) for p in written))
     if failures:
         announce("\n".join(failures), stream=sys.stderr)
-    announce(f"{len(written)} pages rendered, {len(failures)} PDFs failed -> {args.output}")
+    announce(f"{len(written)} pages rendered, {len(failures)} files failed -> {args.output}")
     return 1 if failures else 0
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("pdf", type=Path, nargs="?")
+    ap.add_argument("pdf", type=Path, nargs="?", help="a PDF or a comic archive (.cbz, .cbr)")
     ap.add_argument("-o", "--output", type=Path, required=True)
     ap.add_argument("--inventory", type=Path,
-                    help="render page 1 of every PDF in this inventory.json instead of one PDF")
+                    help="render page 1 of every PDF, and the cover and last three pages of every "
+                         "comic archive, in this inventory.json instead of one file")
     ap.add_argument("--source", type=Path, help="directory the inventory paths are relative to")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--pages", default="", help="1-based page spec, e.g. 1-5,9")

@@ -1,6 +1,8 @@
 import pymupdf as fitz
+import rarfile
 
 from inventory import inventory_dir
+from test_comic_archive import cbz, no_tool, picture, stored_rar
 
 
 def make_pdf(p, text, title):
@@ -42,3 +44,18 @@ def test_missing_source_is_an_error(tmp_path):
     import pytest
     with pytest.raises(FileNotFoundError):
         inventory_dir(tmp_path / "absent")
+
+
+def test_comic_archives_are_inventoried(tmp_path, monkeypatch):
+    monkeypatch.setattr(rarfile, "tool_setup", no_tool)
+    cbz(tmp_path / "a.cbz", [("p1.png", picture()), ("p2.png", picture()),
+                             ("ComicInfo.xml", b"<ComicInfo><Series>Saga</Series></ComicInfo>")])
+    (tmp_path / "b.cbr").write_bytes(stored_rar([("p1.png", picture()), ("ComicInfo.xml", b"<broken")]))
+    (tmp_path / "c.cbr").write_bytes(stored_rar([("p1.png", picture())], method=0x33))
+    a, b, c = inventory_dir(tmp_path)
+    assert (a["pages"], a["container"], a["comic_info"], a["comic_info_error"], a["error"]) == (
+        2, "zip", {"Series": "Saga"}, "", "")
+    assert len(a["sha256"]) == 64 and a["ext"] == ".cbz"
+    assert (b["pages"], b["container"], b["comic_info"], b["comic_info_error"]) == (1, "rar", {}, "not valid XML")
+    assert c["metadata_error"].startswith("needs a RAR program and none was found") and c["pages"] is None
+    assert c["read_error"] == "" and len(c["sha256"]) == 64

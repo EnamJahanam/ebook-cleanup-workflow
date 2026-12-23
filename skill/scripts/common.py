@@ -10,7 +10,9 @@ import re
 import unicodedata
 from pathlib import Path
 
-FORMATS = {".pdf", ".epub", ".mobi", ".azw3"}
+BOOK_FORMATS = frozenset({".pdf", ".epub", ".mobi", ".azw3"})
+COMIC_FORMATS = frozenset({".cbz", ".cbr"})
+FORMATS = BOOK_FORMATS | COMIC_FORMATS
 IDENTIFIER_DASHES = "-‐‑‒–—−"
 ISBN_LABEL = (rf"(?:urn:isbn:|(?:(?:print|ebook|electronic)[ \t]+|e[{re.escape(IDENTIFIER_DASHES)}]?)?"
               rf"ISBN(?:[{re.escape(IDENTIFIER_DASHES)} \t]?(?:10|13))?\b"
@@ -146,7 +148,7 @@ def safe_join(root: Path, rel: str) -> Path:
     return p
 
 
-def iter_ebooks(source: Path, excluded=()) -> list[Path]:
+def iter_ebooks(source: Path, excluded=(), formats=FORMATS) -> list[Path]:
     source = Path(source)
     if not source.is_dir():
         raise FileNotFoundError(f"source directory missing or inaccessible: {source}")
@@ -163,5 +165,5 @@ def iter_ebooks(source: Path, excluded=()) -> list[Path]:
         parent = Path(root)
         dirs[:] = [name for name in dirs if unlinked(parent / name) and
                    (parent / name).resolve() not in excludes]
-        books.extend(parent / name for name in files if Path(name).suffix.lower() in FORMATS)
+        books.extend(parent / name for name in files if Path(name).suffix.lower() in formats)
     return sorted(books)

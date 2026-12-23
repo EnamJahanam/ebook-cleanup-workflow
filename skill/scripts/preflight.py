@@ -6,7 +6,7 @@ import stat
 import unicodedata
 from pathlib import Path, PureWindowsPath
 
-from common import FORMATS, isbn13, issn8
+from common import COMIC_FORMATS, FORMATS, isbn13, issn8
 
 ACTIONS = {"clean", "review", "duplicate", "copy_only", "hold"}
 TEXT_FIELDS = ("title", "author", "publisher", "date", "subject", "keywords", "isbn", "title_reason")
@@ -151,7 +151,10 @@ def validate_batch(manifest, src_root, out_root, *, require_sources=True, done_r
                 # itself be damaged when restoring an independently proven original.
                 resolve = checked_target if check_writable else library_path
                 dst = resolve(output, raw.get("dst"), portable=True)
-                if dst.suffix.lower() != src.suffix.lower():
+                if action == "clean" and src.suffix.lower() in COMIC_FORMATS:
+                    if dst.suffix.lower() != ".cbz":
+                        raise ValueError("a cleaned comic archive is written as .cbz")
+                elif dst.suffix.lower() != src.suffix.lower():
                     raise ValueError("source and destination extensions differ")
                 row["dst"] = dst.relative_to(output).as_posix()
                 if action in {"review", "duplicate"}:
