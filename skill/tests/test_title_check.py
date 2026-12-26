@@ -197,7 +197,8 @@ def test_an_author_who_is_only_part_of_what_is_printed(name, page, note):
     ("Jane Doe", "Introduction and notes by Jane Doe"), ("Jane Doe", "Translated from the Ancient Greek by Jane Doe"),
     ("Jane Doe", "Foreword by Dr. Jane Doe"), ("Jane Doe", "Introduction by Jane Doe"),
     ("Jane Doe", "With a short introduction\nby Jane Doe"), ("Jane Doe", "Notes and an introduction by Jane Doe"),
-    ("Jane Doe", "With a new introduction by Jane Doe")])
+    ("Jane Doe", "With a new introduction by Jane Doe"), ("Jane Doe", "A new introduction by Jane Doe"),
+    ("Jane Doe", "featuring a new introduction by Jane Doe")])
 def test_a_translator_or_foreword_writer_in_any_layout(name, page):
     assert author(name, page) == ("uncertain", HELPER)
 

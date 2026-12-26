@@ -301,9 +301,10 @@ CREDIT = re.compile(
     r"(?:(?:dr|prof|professor|sir|rev|mrs?|ms)\b\.?\s*)?$", re.I)
 
 
-# An Introduction, or A Gentle Introduction, is a common subtitle. It is a credit only after with, and, or a comma that does not follow the
-# book's title, which stands as points in the lines before a name.
-SUBTITLE = re.compile(r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\ban?\s+(?:(?:very\s+)?[\w-]+\s+)?introduction\b", re.I)
+# An Introduction, or A Gentle Introduction, is a common subtitle. It is a credit only after with, and, or a comma
+# that does not follow the book's title, which stands as points in the lines before a name. A new introduction is
+# always a credit: a reissued classic prints it on the cover.
+SUBTITLE = re.compile(r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\ban?\s+(?!new\b)(?:(?:very\s+)?[\w-]+\s+)?introduction\b", re.I)
 
 
 def _helps(lead: str) -> bool:
