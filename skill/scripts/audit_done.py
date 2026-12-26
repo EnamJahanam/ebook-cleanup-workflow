@@ -78,7 +78,7 @@ def audit_run(directory, config, manifest, rows):
         result = {key: [] for key in (
             "missing_from_done", "still_in_source", "outputs_missing", "unverified",
             "unprocessed_source", "orphan_done", "source_changed", "archive_changed",
-            "output_changed", "unexpected_output")
+            "output_changed", "unexpected_output", "held")
         }
         expected_output, expected_done = set(), set()
         for name, row in index.items():
@@ -92,7 +92,8 @@ def audit_run(directory, config, manifest, rows):
                 elif not output_matches(row, events, output):
                     result["output_changed"].append(row["dst"])
             if not row["ok"]:
-                result["unverified"].append(name)
+                held = row["action"] == "hold" and config["archive_mode"] == "retain"
+                result["held" if held else "unverified"].append(name)
             state = original_state(row, config, events)
             if config["archive_mode"] == "archive" and row["action"] == "clean" and (
                     row["ok"] or events.get(name, "archive_intent")):
@@ -133,7 +134,7 @@ def audit_run(directory, config, manifest, rows):
                 - expected_done
             )
         result["problems"] = [f"{key}: {len(values)}" for key, values in result.items()
-                              if values and key != "orphan_done"]
+                              if values and key not in {"orphan_done", "held"}]
         now = datetime.now(timezone.utc).isoformat()
         last_pass = None
         if (directory / "audit.json").is_file():

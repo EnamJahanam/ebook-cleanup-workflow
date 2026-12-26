@@ -183,11 +183,11 @@ def resume(directory, config, manifest):
         messages = archive_run(directory, config, manifest, load_json(directory / "verify_report.json"))
     else:
         messages = apply_run(directory, config, manifest)
-        if any(line.startswith(("FAIL", "HELD")) for line in messages):
+        if any(line.startswith("FAIL") for line in messages):
             announce("\n".join(messages))
             return 1
         rows = verify_run(directory, config, manifest)
-        if any(not row["ok"] for row in rows):
+        if any(not row["ok"] and row["outcome"] != "held" for row in rows):
             raise ValueError("verification failed. See verify_report.json")
         messages += archive_run(directory, config, manifest, rows)
     from audit_done import audit_run

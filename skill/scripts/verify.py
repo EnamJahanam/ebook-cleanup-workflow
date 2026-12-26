@@ -524,10 +524,13 @@ def main(argv=None) -> int:
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         announce(f"FAIL: {exc}", stream=sys.stderr)
         return 2
-    bad = [row for row in rows if not row["ok"]]
+    held = [row for row in rows if row["outcome"] == "held"]
+    bad = [row for row in rows if not row["ok"] and row["outcome"] != "held"]
     announce(f"{sum(r['outcome'] == 'verified' and r['ok'] for r in rows)}/{len(rows)} cleaned outputs verified" if rows else "No ebooks to verify")
+    for row in held:
+        announce(f"HELD {row['src']}: {'; '.join(row['problems'])}")
     for row in bad:
-        announce(f"FAIL {row['dst']}: {'; '.join(row['problems'])}")
+        announce(f"FAIL {row['dst'] or row['src']}: {'; '.join(row['problems'])}")
     return 1 if bad else 0
 
 

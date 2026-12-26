@@ -48,6 +48,10 @@ def archive_run(directory, config, manifest, rows, *, dry_run=False):
             raise ValueError(f"new inputs appeared after inventory: {sorted(extra)}")
         operations = []
         for name, row in index.items():
+            if row["action"] == "hold":
+                if mode == "archive":
+                    raise ValueError(f"{name} is on hold, so no original can be archived")
+                continue
             if not row["ok"] or row["problems"] or not output_matches(row, events, output):
                 raise ValueError(f"current verification failed: {name}")
             src = library_path(source, name)

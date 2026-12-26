@@ -34,12 +34,15 @@ def pdf(path, title="Title", body=None, tags=""):
 
 
 class Run:
-    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None, render=True):
+    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None, render=True,
+                 others=()):
         self.base = root / name
         src, output, done, self.run = [self.base / i for i in ("Input", "Output", "Done", "Run")]
         src.mkdir(parents=True)
         self.src, self.done = src / file, done / file
         pdf(self.src, title, body, tags)
+        for other in others:
+            pdf(src / other, Path(other).stem)
         self.orig = self.src.read_bytes()
         self.man = self.run / "manifest.json"
         self.inv = self.run / "inventory.json"
@@ -328,3 +331,65 @@ def test_r13_changed_output_root_changes_display_and_digest(tmp_path):
     assert call(preview, "--run-dir", r.run, "--approve", old_digest, expect=None)[0] != 0
     assert not (r.run / "approved.json").exists()
     call(preview, "--run-dir", r.run, "--approve", new_digest)
+
+
+def held_run(tmp_path, mode):
+    r = Run(tmp_path, "held", mode, others=("b.pdf",))
+    rows = read(r.man)
+    assert [row["src"] for row in rows] == ["a.pdf", "b.pdf"]
+    rows[1].update(action="hold", dst="", reason="Cannot be read")
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    r.approve()
+    return r
+
+
+@pytest.mark.parametrize("mode", ["retain", "archive"])
+def test_s4_a_held_file_stops_only_an_archive_run(tmp_path, mode):
+    r = held_run(tmp_path, mode)
+    held = r.src.with_name("b.pdf")
+    original = held.read_bytes()
+    assert call(apply, r.man)[1].splitlines().count("HELD b.pdf") == 1
+    text = call(verify, r.man)[1]
+    assert "HELD b.pdf: Cannot be read" in text and "FAIL" not in text
+    row = read(r.rep)[1]
+    assert (row["src"], row["ok"], row["outcome"]) == ("b.pdf", False, "held")
+    if mode == "retain":
+        assert call(archive_done, r.man, r.rep)[1] == "No originals eligible for archive"
+        lines = call(audit_done, r.man, r.rep)[1].splitlines()
+        assert lines == ["held: b.pdf", "Audit passed"]
+        audit = read(r.audit)
+        assert audit["held"] == ["b.pdf"] and audit["unverified"] == [] and audit["problems"] == []
+    else:
+        text = call(archive_done, r.man, r.rep, expect=1)[1]
+        assert "b.pdf is on hold, so no original can be archived" in text
+        assert not r.done.exists()
+        call(audit_done, r.man, r.rep, expect=1)
+        audit = read(r.audit)
+        assert audit["unverified"] == ["b.pdf"] and audit["held"] == []
+    assert r.src.read_bytes() == r.orig and held.read_bytes() == original
+
+
+def test_s4_resume_finishes_a_retain_run_with_a_held_file(tmp_path):
+    r = held_run(tmp_path, "retain")
+    code, text = r.recover("resume")
+    assert code == 0, text
+    assert "HELD b.pdf" in text.splitlines()
+    row = read(r.rep)[0]
+    assert (row["src"], row["ok"], row["outcome"]) == ("a.pdf", True, "verified")
+    assert r.dst.is_file() and r.src.read_bytes() == r.orig
+
+
+def test_s4_resume_of_an_archive_run_with_a_held_file_moves_nothing(tmp_path):
+    r = held_run(tmp_path, "archive")
+    code, text = r.recover("resume")
+    assert code == 1 and "b.pdf is on hold, so no original can be archived" in text
+    assert r.src.read_bytes() == r.orig and not r.done.exists()
+
+
+def test_s4_the_audit_still_fails_when_a_held_original_changed(tmp_path):
+    r = held_run(tmp_path, "retain")
+    call(apply, r.man)
+    call(verify, r.man)
+    r.src.with_name("b.pdf").write_bytes(b"changed")
+    call(audit_done, r.man, r.rep, expect=1)
+    assert read(r.audit)["source_changed"] == ["b.pdf"]
