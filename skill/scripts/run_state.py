@@ -228,19 +228,17 @@ class Events:
             event = load_json(path)
             if event["run_id"] != run_id or event["plan_sha256"] != digest:
                 raise ValueError("run history belongs to a different approved plan")
+            self._check(event)
             self.sequence = int(path.stem)
             self._index(event)
 
-    def _index(self, event):
+    def _check(self, event):
+        """Refuse an event that contradicts the history. Changes nothing."""
         op, src = event["operation"], event["src"]
         if op == "verification_completed":
             attempt = event["attempt_id"]
             if src or not re.fullmatch("[0-9a-f]{32}", attempt) or attempt in self.attempts:
                 raise ValueError("invalid or reused verification attempt")
-            self.attempts[attempt] = event
-            self.attempt_sequence[attempt] = self.sequence
-        if op == "published":
-            self.publications.setdefault(src, []).append((self.sequence, event))
         if op in {"archive_intent", "archived"} and "attempt_id" in event:
             proof = self.attempts.get(event["attempt_id"])
             if not proof or proof["verification_sha256"] != event.get("verification_sha256"):
@@ -252,6 +250,14 @@ class Events:
                 raise ValueError(f"archive completion differs from intent: {src}")
         if op == "restored" and (not self.get(src, "archived") or not self.get(src, "restore_intent")):
             raise ValueError(f"restore completion lacks intent: {src}")
+
+    def _index(self, event):
+        op, src = event["operation"], event["src"]
+        if op == "verification_completed":
+            self.attempts[event["attempt_id"]] = event
+            self.attempt_sequence[event["attempt_id"]] = self.sequence
+        if op == "published":
+            self.publications.setdefault(src, []).append((self.sequence, event))
         self.records[src, op] = event
 
     def get(self, source, operation):
@@ -266,7 +272,16 @@ class Events:
     def add(self, source, operation, **data):
         event = dict(data, run_id=self.run_id, plan_sha256=self.digest, src=source,
                      operation=operation, timestamp=datetime.now(timezone.utc).isoformat())
+        self._check(event)
+        path = self.directory / f"{self.sequence + 1:012d}.json"
+        try:
+            save_once(event, path)
+        except BaseException:
+            # The run lock is held, so a file with this number is this event, saved before the interruption.
+            if path.exists():
+                self.sequence += 1
+                self._index(event)
+            raise
         self.sequence += 1
         self._index(event)
-        save_once(event, self.directory / f"{self.sequence:012d}.json")
         return event
