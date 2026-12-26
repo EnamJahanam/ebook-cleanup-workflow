@@ -560,10 +560,11 @@ MONTH_WORDS.update({name[:3]: name for name in list(MONTH_WORDS)}, sept="septemb
 NEXT_ISSUE = re.compile(r"\bnext (issue|month|week|time)\b|^[ \t]*(?:coming )?next[ \t]*(?:[:!.\u2012-\u2015-].*)?$", re.I)
 PAGE_NUMBER = re.compile(r"^\s*\d{1,3}\b|\b\d{1,3}\s*$")
 ON_SALE = re.compile(r"\bon sale\b(?![ \t]+now\b)", re.I)
+AFTER_ONE = "of|cover|variant|spring|summer|autumn|fall|winter"         # SAGA #1 OF 6 names the issue, #1 magazine does not
 # A number that does not name this issue: a claim such as `#1 magazine`, another issue in running text, an address.
 OTHER_NUMBER = re.compile(
-    rf"(?<!issue)(?<!issue )(?:#|\bno\.?)[ \t]*1\b(?=(?:-|[ \t]+)(?!(?:{'|'.join(MONTH_WORDS)})\b)[^\W\d_])|"
-    r"\b(?:in|see|from|since|until)\s+(?:issues?\s*(?:#\s*|no\.?\s*)?|#)\d+|"
+    rf"(?<!issue)(?<!issue )(?:#|\bno\.?)[ \t]*1\b(?=(?:-|[ \t]+)(?!(?:{'|'.join(MONTH_WORDS)}|{AFTER_ONE})\b)[^\W\d_])|"
+    r"(?<!what['\u2019]s\s)\b(?:in|see|from|since|until)\s+(?:issues?\s*(?:#\s*|no\.?\s*)?|#)\d+|"
     r"\b(?:suite|unit|apt\.?|room|box|floor|level)\s*#\d+", re.I)
 CLOSING = frozenset(("before", "until", "till", "by", "ends", "closes", "expires"))
 
@@ -598,12 +599,15 @@ def _date_finder(year: int, month: str | None, day: int | None):
                 while start and at - start < 7 and (words[start - 1] in MONTH_WORDS or words[start - 1] in ("to", "and")
                                                     or number.fullmatch(words[start - 1])):
                     start -= 1
-                if start and words[start - 1] in CLOSING:
+                before = words[max(start - 2, 0):start]
+                if before and before[-1] == "on":
+                    before.pop()                        # closes on 30 November 2016
+                if before and before[-1] in CLOSING:
                     continue
                 if month is None:
                     return Hit(page)
                 beside = [w for w in words[start:at] if w not in ("to", "and")]
-                if beside and beside[0] not in MONTH_WORDS:
+                if beside and beside[-1] in MONTH_WORDS:
                     beside.reverse()                    # 28 April - 14 May: read backwards, each month comes first
                 printed, current = set(), None
                 for w in beside:

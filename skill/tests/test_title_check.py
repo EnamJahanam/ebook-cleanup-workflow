@@ -495,7 +495,10 @@ def test_comic_number(name, pages, status):
     ("RasPi - Issue 25", ["RasPi\nIssue 25-26"], "book_text"), ("RasPi - Issue 26", ["RasPi\nIssue 25-26"], "book_text"),
     ("RasPi - Issue 25", ["RasPi\nIssues 25 & 26"], "book_text"),
     ("RasPi - Issue 26", ["RasPi\nIssues 25 & 26"], "book_text"),
-    ("RasPi - Issue 12", ["RasPi\nIssue 25 - 12 October 2016"], "not_found")])
+    ("RasPi - Issue 12", ["RasPi\nIssue 25 - 12 October 2016"], "not_found"),
+    ("RasPi - Issue 1", ["RasPi\nVol 12 No 1 Winter 2016"], "book_text"),
+    ("RasPi - Issue 25", ["RasPi\nWHAT'S IN ISSUE 25"], "book_text"),
+    ("RasPi - Issue 25", ["RasPi\nWhat\u2019s in issue 25"], "book_text")])
 def test_a_number_that_does_not_name_this_magazine_issue(name, pages, status):
     assert magazine(name, *pages)["issue_number"] == status
 
@@ -504,6 +507,8 @@ def test_a_number_that_does_not_name_this_magazine_issue(name, pages, status):
     ("Saga - Issue 001", "SAGA\n#1 New York Times bestseller", "not_found"),
     ("Saga - Issue 001", "SAGA #1", "ai_reading"), ("Saga - Issue 001", "SAGA #1 APRIL 2013", "ai_reading"),
     ("Saga - Issue 001", "SAGA #1 2013", "ai_reading"), ("Saga - Issue 001", "#1\nSAGA", "ai_reading"),
+    ("Saga - Issue 001", "SAGA #1 OF 6", "ai_reading"), ("Saga - Issue 001", "SAGA #1 COVER A", "ai_reading"),
+    ("Saga - Issue 001", "SAGA #1 VARIANT COVER", "ai_reading"),
     ("Saga - Issue 012", "SAGA\n12\n#1 comic in America", "ai_reading"),
     ("Saga - Issue 300", "SAGA #12, April 2013. Suite #300", "not_found"),
     ("Saga - Issue 011", "SAGA #12\nAs seen in #11", "not_found")])
@@ -517,6 +522,10 @@ def test_a_number_that_does_not_name_this_comic_issue(name, page, status):
     ("28 May 2016", "May 28 - June 3, 2016", "book_text"), ("3 May 2016", "May 28 - June 3, 2016", "not_found"),
     ("30 November 2016", "Subscribe before 30 November 2016", "not_found"),
     ("November 2016", "Offer ends November 30, 2016", "not_found"),
+    ("30 November 2016", "Offer closes on 30 November 2016", "not_found"),
+    ("14 May 2016", "VOL. 187, NO. 18 | MAY 14, 2016", "book_text"),
+    ("18 May 2016", "VOL. 187, NO. 18 | MAY 14, 2016", "not_found"),
+    ("14 May 2016", "$4.99 MAY 14, 2016", "book_text"), ("14 May 2016", "ISSUE 25 14 MAY 2016", "book_text"),
     ("October 2016", "OCTOBER 2016 ON SALE NOW", "book_text"),
     ("3 March 2016", "Issue 25 | On sale 3 March 2016", "not_found")])
 def test_a_day_belongs_to_its_month_and_a_closing_date_is_not_the_issue_date(date, page, status):
