@@ -392,4 +392,7 @@ def test_s4_the_audit_still_fails_when_a_held_original_changed(tmp_path):
     call(verify, r.man)
     r.src.with_name("b.pdf").write_bytes(b"changed")
     call(audit_done, r.man, r.rep, expect=1)
-    assert read(r.audit)["source_changed"] == ["b.pdf"]
+    audit = read(r.audit)
+    assert audit["source_changed"] == audit["held"] == ["b.pdf"]
+    section = report.build_report(read(r.man), read(r.inv), read(r.rep), audit).split("## Audit")[1]
+    assert "Audit failed" in section and "- source changed" in section and "- held" not in section

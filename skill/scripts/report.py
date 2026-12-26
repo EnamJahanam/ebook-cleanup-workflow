@@ -182,7 +182,7 @@ def build_report(manifest, inventory, verify_rows, audit=None):
     elif audit["problems"]:
         lines.append("Audit failed")
         for check, entries in audit.items():
-            if check not in {"orphan_done", "problems"} and isinstance(entries, list) and entries:
+            if check not in {"held", "orphan_done", "problems"} and isinstance(entries, list) and entries:
                 lines.append(f"- {markdown(check.replace('_', ' '))} — {markdown(entries)}")
     else:
         lines.append("Audit passed")
