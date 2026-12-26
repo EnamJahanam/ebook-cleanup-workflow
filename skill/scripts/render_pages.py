@@ -339,7 +339,7 @@ def render_inventory(inventory: list[dict], source: Path, out_dir: Path,
                 raise ValueError("changed since inventory")
             pages = edge_positions(item["pages"], 1, 3) if comic else [1]
             written.extend(render_pages(path, pages, out_dir, dpi, source_path=rel))
-        except (OSError, OverflowError, RuntimeError, ValueError) as exc:
+        except Exception as exc:  # PyMuPDF errors derive from Exception, not RuntimeError.
             failures.append(f"FAIL {rel}: {exc}")
     return written, failures
 
@@ -396,7 +396,7 @@ def main(argv=None) -> int:
     try:
         written = render_pages(args.pdf, args.pages, args.output, args.dpi, args.auto, args.limit,
                                scan_limit=args.scan_limit, source_path=args.source_path)
-    except (OSError, OverflowError, RuntimeError, ValueError) as exc:
+    except Exception as exc:  # PyMuPDF errors derive from Exception, not RuntimeError.
         announce(f"FAIL: {exc}", stream=sys.stderr)
         return 2
     if written:
