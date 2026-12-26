@@ -1,7 +1,7 @@
 import pymupdf as fitz
 import pytest
 
-from metadata import read_pdf_meta, write_pdf_meta
+from metadata import read_pdf_meta, trial_write, write_pdf_meta
 
 
 def make_pdf(tmp_path, text="Hello world", title="Old", author="Old Author"):
@@ -327,3 +327,46 @@ def test_r08_preview_flags_edited_separators_without_changing_the_plan(tmp_path)
     record = read(r.run / "preview.json")
     assert "Separators will split" in record["rows"][0]["proposed"]["author_warning"]
     assert "author_warning" not in record["payload"]["entries"][0]
+
+
+def test_a_trial_write_reports_current_values_and_leaves_the_file_alone(tmp_path):
+    path = make_pdf(tmp_path, author="Old")
+    before = path.read_bytes()
+    current = trial_write(path, {"title": "New", "author": "Ann Lee", "keywords": "k", "isbn": "9780486248981"})
+    assert current == {"title": "Old", "author": ["Old"], "publisher": "", "subject": "", "keywords": "",
+                       "isbn": [], "date": ""}
+    assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [path.name]
+    path.rename(tmp_path / "moved.pdf")                       # no handle is left open
+
+
+def test_a_trial_write_reads_both_pdf_stores(tmp_path):
+    path = make_pdf(tmp_path)
+    write_pdf_meta(path, {"title": "T", "author": "Smith & Sons; Lee", "authors": ["Smith & Sons", "Lee"],
+                          "publisher": "Pub", "subject": "Sub", "keywords": "k", "isbn": "9780486248981"})
+    assert trial_write(path, {}) == {"title": "T", "author": ["Smith & Sons", "Lee"], "publisher": "Pub",
+                                     "subject": "Sub", "keywords": "k", "isbn": ["9780486248981"], "date": ""}
+    differs = structured_pdf(tmp_path / "differs.pdf", "Someone Else", ["Smith & Sons"])
+    assert trial_write(differs, {})["author"] == ["Smith & Sons", "Someone Else"]     # the file holds both
+
+
+def test_a_trial_write_raises_on_a_damaged_xmp_packet_and_closes_the_file(tmp_path):
+    import pikepdf
+    path = make_pdf(tmp_path)
+    write_pdf_meta(path, {"title": "T"})
+    with pikepdf.open(path, allow_overwriting_input=True) as doc:
+        doc.Root.Metadata.write(b"<?xml version='1.0'?><a><b></a>")
+        doc.save(path, fix_metadata_version=False)
+    before = path.read_bytes()
+    with pytest.raises(Exception, match="mismatch"):
+        trial_write(path, {"title": "New"})
+    assert path.read_bytes() == before
+    path.rename(tmp_path / "moved.pdf")
+
+
+def test_a_trial_write_closes_the_file_when_the_edit_itself_fails(tmp_path):
+    path = make_pdf(tmp_path)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="synchronize author"):
+        trial_write(path, {"author": "Ann Lee", "authors": ["Someone Else"]})
+    assert path.read_bytes() == before
+    path.rename(tmp_path / "moved.pdf")

@@ -3,7 +3,7 @@ import zipfile
 import pytest
 from lxml import etree as ET
 
-from metadata import read_epub_meta, write_epub_meta, write_kindle_meta
+from metadata import read_epub_meta, trial_write, write_epub_meta, write_kindle_meta
 
 OPF = '''<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uuid_id" version="2.0">
@@ -353,3 +353,26 @@ def test_r09_report_keeps_display_and_components():
     (field, old, new, planned, status), = [d for d in metadata_diffs(row) if d[0] == "title"]
     assert old == planned != new
     assert '"main_title": "Travel"' in new and '"subtitle": "Italy: Rome"' in new
+
+
+def test_an_epub_trial_write_reports_current_values_and_leaves_the_file_alone(tmp_path):
+    book = make_epub(tmp_path)
+    before = book.read_bytes()
+    entry = {"title": "New", "author": "Ann Lee", "publisher": "Pub", "date": "2016", "isbn": "9783945749401"}
+    assert trial_write(book, entry) == {"title": "Old Title", "author": ["Old Author"], "publisher": "",
+                                        "subject": "", "keywords": "", "isbn": [], "date": ""}
+    assert book.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [book.name]
+    write_epub_meta(book, entry)
+    assert trial_write(book, {}) == {"title": "New", "author": ["Ann Lee"], "publisher": "Pub", "subject": "",
+                                     "keywords": "", "isbn": ["9783945749401"], "date": "2016"}
+
+
+def test_an_epub_trial_write_raises_what_the_writer_raises_and_closes_the_file(tmp_path):
+    book = make_epub(tmp_path, OPF.replace(
+        "<dc:creator>Old Author</dc:creator>",
+        '<dc:creator id="a">Old Author</dc:creator><dc:creator id="b">Co Author</dc:creator>'))
+    before = book.read_bytes()
+    with pytest.raises(ValueError, match="ambiguous EPUB creator remapping"):
+        trial_write(book, {"title": "T", "authors": ["Jon A", "Ann B"], "author": "Jon A; Ann B"})
+    assert book.read_bytes() == before
+    book.rename(tmp_path / "moved.epub")

@@ -1,6 +1,7 @@
 """Validate a whole manifest before any file mutation."""
 from __future__ import annotations
 
+import os
 import re
 import stat
 import unicodedata
@@ -15,6 +16,25 @@ DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-
 
 def action_for(row):
     return row.get("action", "review" if row.get("type") == "review" else "clean")
+
+
+def name_too_long(part: str) -> bool:
+    """Whether one file or folder name is longer than this system stores."""
+    # Windows counts UTF-16 units, other systems count bytes.
+    size = len(part.encode("utf-16-le")) // 2 if os.name == "nt" else len(part.encode("utf-8"))
+    return size > 255
+
+
+def control_field(row: dict) -> str | None:
+    """The first field with a control character other than tab, line feed and carriage return."""
+    for field in (*TEXT_FIELDS, "main_title", "subtitle", "authors"):
+        if field == "title_reason":         # it is never written to a file
+            continue
+        value = row.get(field) or ""
+        if any(unicodedata.category(c) == "Cc" and c not in "\t\n\r" for text in
+               (value if field == "authors" else [value]) for c in text):
+            return field
+    return None
 
 
 def overlaps(left: Path, right: Path) -> bool:

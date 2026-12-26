@@ -462,3 +462,56 @@ def test_a_comic_archive_is_checked_from_its_readings_without_opening_it(tmp_pat
     check, problems = preview.title_check(tmp_path, row)          # Saga.cbz does not exist: it is not opened
     assert problems == [] and statuses(check["fields"]) == {"series": "ai_reading", "year": "ai_reading",
                                                            "file_name": "matches"}
+
+
+# A write that cannot work is found before approval.
+
+def test_a_control_character_is_one_conflict_that_names_the_field(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    edit(run, publisher="Pub\x0bX")
+    assert previewed(run, expect=1)[0]["conflicts"] == ["a.pdf: publisher holds a control character"]
+    edit(run, action="copy_only")                             # nothing is written to a copy
+    assert previewed(run)[0]["conflicts"] == []
+
+
+def test_a_name_the_system_cannot_store_is_one_conflict(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    edit(run, dst="Books/" + "x" * 252 + ".pdf", title_reason="fixture")
+    assert previewed(run, expect=1)[0]["conflicts"] == ["a.pdf: output name is longer than this system allows"]
+
+
+def test_a_metadata_write_that_fails_is_one_conflict_and_a_copy_is_not_tried(tmp_path, monkeypatch):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    tried = []
+
+    def refuse(path, entry):
+        tried.append(path.name)
+        raise ValueError("ambiguous EPUB creator remapping")
+
+    monkeypatch.setattr(preview, "trial_write", refuse)
+    assert previewed(run, expect=1)[0]["conflicts"] == [
+        "Cannot write metadata: a.pdf: ambiguous EPUB creator remapping. "
+        "Correct the row, or use review or copy_only."]
+    edit(run, action="copy_only")
+    assert previewed(run)[0]["conflicts"] == [] and tried == ["a.pdf"]
+
+
+def test_a_plan_approved_with_a_value_that_preview_now_refuses_still_applies_and_resumes(tmp_path, monkeypatch):
+    run = Run(tmp_path, "r", "retain", title="Dune", body="Dune by Some Author")
+    edit(run, publisher="Pub\x85X")
+    with monkeypatch.context() as older:
+        older.setattr(preview, "control_field", lambda row: None)
+        run.approve()
+    assert previewed(run, expect=1)[0]["conflicts"] == ["a.pdf: publisher holds a control character"]
+    call(apply, run.man)
+    assert run.recover("resume")[0] == 0 and run.dst.is_file()
+
+
+def test_a_name_as_long_as_the_system_allows_is_cleaned(tmp_path):
+    run = Run(tmp_path, "r", "retain", title="Dune", body="Dune by Some Author")
+    name = "Some Author - Dune " + "x" * 232 + ".pdf"
+    assert len(name) == 255
+    edit(run, dst=f"Books/{name}", title_reason="fixture")
+    run.dst = run.base / "Output" / "Books" / name
+    run.publish()
+    assert run.dst.is_file() and read(run.rep)[0]["ok"]

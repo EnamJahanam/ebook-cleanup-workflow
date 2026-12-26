@@ -1,6 +1,9 @@
+import os
+
 import pytest
 
-from build_manifest import build_entries, normalize_magazine
+from build_manifest import _file_name, build_entries, normalize_magazine
+from preflight import control_field, name_too_long
 from proposal import prepare_row
 
 
@@ -385,3 +388,59 @@ def test_a_second_draft_keeps_the_curated_manifest_unless_replaced(tmp_path):
     assert manifest.read_bytes() == curated
     call(build_manifest, inventory, "-o", manifest, "--replace")
     assert manifest.read_bytes() == draft
+
+
+def test_a_long_title_is_drafted_with_a_name_the_system_allows():
+    title = "word " * 60 + "end"                              # 303 characters
+    row, = build_entries([inventoried("a.pdf", meta={"title": title, "author": "Pat Lee"})])
+    name = row["dst"].removeprefix("Books/")
+    assert row["action"] == "clean" and row["title"] == title
+    assert not name_too_long(name) and name.endswith("word.pdf") and len(name) > 240
+
+
+def test_a_long_subtitle_is_left_out_of_the_drafted_name():
+    title = "Main: " + "x" * 300
+    row, = build_entries([inventoried("a.pdf", meta={"title": title, "author": "Pat Lee"})])
+    assert row["dst"] == "Books/Main.pdf" and row["title"] == title
+    epub = {"title": [title], "authors": ["Pat Lee"], "primary_title": f"Rome: {title}",
+            "main_title": "Rome: Main", "subtitle": "x" * 300}
+    row, = build_entries([inventoried("a.epub", epub_meta=epub)])
+    assert row["dst"] == "Books/Rome_ Main.epub"
+
+
+@pytest.mark.parametrize("name, file", [
+    ("b" * 251, "b" * 251 + ".pdf"),                          # exactly as long as allowed
+    ("b" * 252, "b" * 251 + ".pdf"),                          # no space to cut at
+    ("b" * 251 + " c", "b" * 251 + ".pdf"),                   # the space is the first character that does not fit
+    ("One, - " + "b" * 300, "One.pdf"),
+    ("CON " + "b" * 300, "_CON.pdf"),                         # cutting must not leave a device name
+])
+def test_a_name_is_cut_at_a_word(name, file):
+    assert _file_name(name, ".pdf") == file
+
+
+def test_long_magazine_and_comic_names_are_cut():
+    long = "Special " * 40
+    magazine, = build_entries([inventoried("a.pdf", meta={"title": long + "Magazine"}, first_text="Issue 25",
+                                           first_text_page=1)])
+    assert magazine["type"] == "magazine" and magazine["action"] == "clean"
+    assert not name_too_long(magazine["dst"].removeprefix("Magazines/")) and magazine["dst"].endswith("Special.pdf")
+    comic, = build_entries([comic_item(long + "9.cbr")])
+    assert not name_too_long(comic["dst"].removeprefix("Comics/")) and comic["dst"].endswith("Special.cbz")
+
+
+def test_a_pdf_with_damaged_xmp_is_drafted_for_review():
+    error = "XMP metadata unreadable: mismatched tag"
+    row, = build_entries([inventoried("a.pdf", meta={"title": "Dune", "author": "Pat", "xmp_error": error})])
+    assert (row["action"], row["dst"]) == ("review", "_REVIEW/a.pdf") and error in row["reason"]
+
+
+def test_names_and_fields_a_system_cannot_store():
+    assert name_too_long("a" * 256) and not name_too_long("a" * 255)
+    assert name_too_long("\u672c" * 100) is (os.name != "nt")       # Windows counts characters, Linux bytes
+    assert name_too_long("\U0001f600" * 128) and not name_too_long("\U0001f600" * 60)    # two units, four bytes each
+    assert control_field({"publisher": "Pub\x0bX"}) == "publisher"
+    assert control_field({"authors": ["A\x00"]}) == "authors"
+    assert control_field({"main_title": "A\x85"}) == "main_title"
+    assert control_field({"subject": "one\r\n\ttwo"}) is None
+    assert control_field({"title_reason": "a\x0b", "title": "T"}) is None                 # never written to the file

@@ -167,7 +167,8 @@ def keyword_changes(before, after):
 
 
 def _sibling_temp(path: Path) -> Path:
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+    # The target name may already be as long as the system allows, so it is not part of this name.
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".tag-", suffix=".tmp",
                                       delete=False) as stream:
         return Path(stream.name)
 
@@ -288,27 +289,31 @@ def read_pdf_stores(path: Path) -> tuple[dict, dict, bool]:
         return info, properties, pdf.is_encrypted
 
 
+def _edit_pdf(pdf, entry: dict) -> None:
+    xmp_isbn = isbn13(entry.get("isbn"))
+    with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True) as xmp:
+        for field in ("title", "author", "subject", "publisher"):
+            if value := entry.get(field):
+                if field in INFO_FIELDS:
+                    pdf.docinfo[INFO_FIELDS[field]] = value
+                if field == "author":
+                    # The approved list goes to XMP as is; only legacy rows fall back to a split.
+                    value = checked_authors(entry) if entry.get("authors") else split_creators(value)
+                xmp[XMP_FIELDS[field]] = [value] if field == "publisher" else value
+        if entry.get("keywords") or entry.get("issn") or "keyword_mode" in entry:
+            pdf.docinfo["/Keywords"] = proposed_keywords(str(pdf.docinfo.get("/Keywords", "")), entry)
+            xmp["pdf:Keywords"] = proposed_keywords(str(xmp.get("pdf:Keywords", "")), entry)
+    if xmp_isbn:
+        pdf.docinfo["/ISBN"] = xmp_isbn
+        _write_xmp_isbn(pdf, xmp_isbn)
+
+
 def write_pdf_meta(path: Path, entry: dict) -> None:
     path = Path(path)
     tmp = _sibling_temp(path)
     try:
         with pikepdf.open(path, attempt_recovery=False) as pdf:
-            xmp_isbn = isbn13(entry.get("isbn"))
-            with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True) as xmp:
-                for field in ("title", "author", "subject", "publisher"):
-                    if value := entry.get(field):
-                        if field in INFO_FIELDS:
-                            pdf.docinfo[INFO_FIELDS[field]] = value
-                        if field == "author":
-                            # The approved list goes to XMP as is; only legacy rows fall back to a split.
-                            value = checked_authors(entry) if entry.get("authors") else split_creators(value)
-                        xmp[XMP_FIELDS[field]] = [value] if field == "publisher" else value
-                if entry.get("keywords") or entry.get("issn") or "keyword_mode" in entry:
-                    pdf.docinfo["/Keywords"] = proposed_keywords(str(pdf.docinfo.get("/Keywords", "")), entry)
-                    xmp["pdf:Keywords"] = proposed_keywords(str(xmp.get("pdf:Keywords", "")), entry)
-            if xmp_isbn:
-                pdf.docinfo["/ISBN"] = xmp_isbn
-                _write_xmp_isbn(pdf, xmp_isbn)
+            _edit_pdf(pdf, entry)
             pdf.save(tmp, encryption=True if pdf.is_encrypted else None)
         tmp.replace(path)
     finally:
@@ -482,6 +487,31 @@ def write_epub_meta(path: Path, entry: dict) -> None:
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def trial_write(path: Path, entry: dict) -> dict:
+    """Make the writer's edit of a PDF or EPUB in memory, save nothing, and return the values the file holds now.
+
+    Raises what the writer would raise."""
+    path = Path(path)
+    if path.suffix.lower() == ".pdf":
+        info, xmp, _ = read_pdf_stores(path)
+        with pikepdf.open(path, attempt_recovery=False) as pdf:
+            _edit_pdf(pdf, entry)
+        authors = [name for name in xmp["author"] if name.strip()]
+        if not creators_agree(info["author"], authors):
+            # Two stores that name different creators both stay in the file.
+            authors = list(dict.fromkeys(authors + split_creators(info["author"])))
+        isbns = [isbn13(value) for value in (info["isbn"], *xmp["dc:identifier"], *xmp["xmp:Identifier"])]
+        return {"title": info["title"] or xmp["title"], "author": authors, "publisher": "; ".join(xmp["publisher"]),
+                "subject": info["subject"] or xmp["subject"], "keywords": info["keywords"] or xmp["keywords"],
+                "isbn": list(dict.fromkeys(value for value in isbns if value)), "date": "; ".join(xmp["date"])}
+    with zipfile.ZipFile(path) as archive:
+        package = EpubPackage(archive, entry.get("epub_rootfile"))
+        current = observe_epub(package)
+        _update_epub_metadata(package, entry)
+    return {"title": current["full_title"], "keywords": "",
+            **{field: current[field] for field in ("author", "publisher", "subject", "isbn", "date")}}
 
 
 def resolve_ebook_meta(explicit: str | None = None) -> str | None:

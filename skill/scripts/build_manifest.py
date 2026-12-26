@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from common import COMIC_FORMATS, announce, isbn13, issn8, load_json, save_json, text_key
 from lookup_isbn import compare_record, edition_key
 from metadata import creators_agree, split_creators
-from preflight import DEVICE, destination_key
+from preflight import DEVICE, destination_key, name_too_long
 from scan_ids import context_kind, extract_ids
 
 MONTHS = "January February March April May June July August September October November December".split()
@@ -75,6 +75,19 @@ def normalize_magazine(stem: str) -> str:
 def _portable_component(value: str) -> str:
     value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", value).strip().rstrip(" .") or "_"
     return f"_{value}" if DEVICE.fullmatch(value.split(".")[0].rstrip(" ")) else value
+
+
+def _file_name(name: str, ext: str, short: str = "") -> str:
+    """A portable file name for name, or for short when that is too long, cut at a word if it must be."""
+    for value in (name, short):
+        if value and not name_too_long(file := _portable_component(value) + ext):
+            return file
+    text = _portable_component(short or name)
+    end = min(len(text), 255)
+    while name_too_long(text[:end] + ext):
+        end -= 1
+    space = text.rfind(" ", 0, end + 1)
+    return _portable_component(text[:space if space > 0 else end].rstrip(" .-,;")) + ext
 
 
 def _review_destination(source: PurePosixPath) -> str:
@@ -238,7 +251,7 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
                 entry["reason"] = f"Comic archive is not usable: {error}"
                 continue
             entry.update(type="comic", action="clean", title=stem,
-                         dst=f"Comics/{_portable_component(stem)}.cbz",
+                         dst=f"Comics/{_file_name(stem, '.cbz')}",
                          reason="Comic archive. Confirm the series, number and year from the cover.")
             if comic_info := item.get("comic_info"):
                 entry["evidence"].append({"source": "comic_info", "fields": comic_info})
@@ -257,6 +270,9 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             entry["evidence"].append({"source": "embedded_metadata", "title": title,
                                       "author": author, "subject": subject})
         entry.update(title=title or stem, author=author)
+        if error := meta.get("xmp_error"):
+            entry["reason"] = f"Metadata cannot be written to this PDF: {error}"
+            continue
         if ext == ".epub":
             entry["authors"] = epub.get("authors", epub.get("creator") or [])
             entry["author"] = "; ".join(entry["authors"])
@@ -309,13 +325,14 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             name = normalize_magazine(issue_clue)
             label = name.split(" - ")[0]
             entry.update(type="magazine", action="clean", title=name,
-                         dst=f"Magazines/{_portable_component(name)}{ext}",
+                         dst=f"Magazines/{_file_name(name, ext)}",
                          subject=f"{label} magazine issue", keywords=label, keyword_mode="merge",
                          reason="Issue details in the filename or document support a magazine")
         elif book:
             display_author = " & ".join(entry["authors"] if "authors" in entry else split_creators(author))
             name = f"{display_author} - {entry['title']}" if display_author else entry["title"]
-            entry.update(type="book", action="clean", dst=f"Books/{_portable_component(name)}{ext}",
+            main_title = entry.get("main_title") or entry["title"].partition(": ")[0]
+            entry.update(type="book", action="clean", dst=f"Books/{_file_name(name, ext, main_title)}",
                          reason="Book format, embedded title and creator, or printed ISBN supports a book")
     _review_collisions(entries)
     return entries

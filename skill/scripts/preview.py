@@ -12,8 +12,8 @@ from urllib.parse import quote
 
 from comic_info import comic_archives
 from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
-from metadata import keyword_changes, proposed_keywords, read_pdf_stores
-from preflight import library_path, checked_target, check_collisions
+from metadata import keyword_changes, proposed_keywords, read_pdf_stores, trial_write
+from preflight import library_path, checked_target, check_collisions, control_field, name_too_long
 from archive_metadata import capture_mtime
 from render_pages import render_record_path, source_key, validate_descriptors
 from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
@@ -82,6 +82,20 @@ def title_check(source, row):
     return check, []
 
 
+def write_check(source, row):
+    """The values a cleaned PDF or EPUB holds now, or None, and why its metadata cannot be written."""
+    src = row["src"]
+    if field := control_field(row):
+        return None, [f"{src}: {field} holds a control character"]
+    if not src.lower().endswith((".pdf", ".epub")):
+        return None, []
+    try:
+        return trial_write(library_path(source, src), row), []
+    except Exception as exc:
+        return None, [f"Cannot write metadata: {src}: {str(exc).rstrip('.')}. "
+                      "Correct the row, or use review or copy_only."]
+
+
 def preview(directory, config, manifest):
     require_current(config)
     recorded_tool(config)
@@ -110,17 +124,23 @@ def preview(directory, config, manifest):
     for row in entries:
         src = row["src"]
         item = inventory[src]
-        check = None
+        check = current = None        # current: what a cleaned PDF or EPUB holds before the write
         if config["schema_version"] == 2:
             check, problems = title_check(source, row)
             conflicts.extend(problems)
             if check is not None:
                 title_checks.append(check)
+            if row["action"] == "clean":
+                current, problems = write_check(source, row)
+                conflicts.extend(problems)
         if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
             conflicts.append(f"Source changed: {src}")
         archive = row["action"] == "clean" and config["archive_mode"] == "archive"
         for root, rel in ((output, row["dst"]), (done, src if archive else "")):
             if root is None or not rel:
+                continue
+            if root == output and any(name_too_long(part) for part in rel.split("/")):
+                conflicts.append(f"{src}: output name is longer than this system allows")
                 continue
             try:
                 dst = checked_target(root, rel, portable=root == output)
