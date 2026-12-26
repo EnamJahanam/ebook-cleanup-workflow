@@ -137,3 +137,10 @@ def test_identical_comic_archives_are_exact_duplicates():
     item = {"ext": ".cbz", "sha256": "b" * 64, "md5": "c" * 32, "pages": 3, "size": 10, "meta": {}, "epub_meta": {}}
     result = find_duplicates([dict(item, path="a.cbz"), dict(item, path="copy/a.cbz")])
     assert result["exact_duplicates"] == [["a.cbz", "copy/a.cbz"]]
+
+
+def test_cpp_and_csharp_titles_are_distinct():
+    inventory = [ent("a.pdf", "one"), ent("b.pdf", "two")]
+    manifest = [{"src": "a.pdf", "title": "Programming C++", "author": "Sam"},
+                {"src": "b.pdf", "title": "Programming C#", "author": "Sam"}]
+    assert find_duplicates(inventory, manifest)["near_duplicates"] == []
