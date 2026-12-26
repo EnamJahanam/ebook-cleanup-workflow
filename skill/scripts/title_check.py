@@ -575,8 +575,9 @@ CLOSING = frozenset(("before", "until", "till", "by", "ends", "closes", "expires
 
 
 def _this_issue(text: str) -> str:
-    """The page without what it says about another issue: from a next-issue line on, and any on-sale notice with
-    the issue number above it and the date below it. A contents line, `98 Next month`, drops only itself."""
+    """The page without what it says about another issue: from a next-issue line on, and any on-sale line, with
+    the date below it and, when it starts with on sale, the issue number above it.
+    A contents line, `98 Next month`, drops only itself."""
     lines = [line for line in join_thousands(text).splitlines() if line.strip()]
     kept, dated = [], False                 # dated: this line is the date of the on-sale line above it
     for at, line in enumerate(lines):
@@ -591,7 +592,7 @@ def _this_issue(text: str) -> str:
             continue
         sale = ON_SALE.search(line)
         if sale and not re.match(r"\s*now\b", sale[1] or "".join(lines[at + 1:at + 2]), re.I):
-            if kept and NUMBER.search(kept[-1]):
+            if kept and not re.search(r"\w", line[:sale.start()]) and NUMBER.search(kept[-1]):
                 kept.pop()
             dated = not sale[1]
         else:

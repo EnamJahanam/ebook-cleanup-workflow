@@ -107,14 +107,18 @@ FULL_DATE = re.compile(rf"\b(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+)?({'|'.join(MONTHS
                        rf"(?:(\d{{1,2}})(?:st|nd|rd|th)?,?\s+)?((?:19|20)\d{{2}})\b", re.I)
 YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
 # What stands before an issue number, and a number or a price that can stand before a month without being its day.
-ISSUE_LABEL = r"\bissues?(?:\s*(?:number|no\.?))?(?:\s*[:#])?\s*"
+# Across a line end, issue is a label only when the number or double number stands alone on its line.
+ISSUE_LABEL = (r"\bissues?(?:\s*(?:number|no\.?))?(?:\s*[:#])?"
+               r"(?:[ \t]*|\s*(?=[\d,]{1,6}(?:[ \t]*[/&\u2010-\u2015-][ \t]*\d{1,5})?[ \t]*(?:[\r\n]|\Z)))")
 NUMBER_LABEL = r"\b(?:number|no\.?)(?:\s*[:#])?\s*|#"
 LABELLED = re.compile(rf"(?:{ISSUE_LABEL}|{NUMBER_LABEL}|\bvol(?:ume|\.)?\s*)(\d{{1,5}})\b"
                       r"(?:(?:\s*[/&]\s*|[\u2010-\u2015-])(\d{1,5})\b)?|[$\u00a3\u20ac]\s*\d+(?:[.,]\d+)?", re.I)
+THOUSANDS = re.compile(rf"(?:{ISSUE_LABEL}|{NUMBER_LABEL})\d{{1,3}}(?:,\d{{3}})+\b", re.I)
 
 
 def join_thousands(text: str) -> str:
-    return re.sub(r"\b\d{1,3}(?:,\d{3})+\b", lambda match: match[0].replace(",", ""), text)
+    """Issue 1,412 as Issue 1412. Any other number, as in Top 1,000 Games, stays as it is."""
+    return THOUSANDS.sub(lambda match: match[0].replace(",", ""), text)
 
 
 def without_labelled(text: str) -> str:

@@ -464,3 +464,5 @@ def test_an_issue_number_is_no_day_and_may_have_a_comma():
     assert issue_fields("RasPi Issue 25 14 May 2016")["day"] == 14
     assert issue_fields("RasPi $5.25 May 2016")["day"] is None
     assert issue_fields("RasPi Issue 1,412")["issue number"] == 1412
+    assert issue_fields("Top 1,000 Games - October 2016")["masthead"] == "top 1 000 games"
+    assert issue_fields("SPECIAL ISSUE\n14 May 2016")["day"] == 14

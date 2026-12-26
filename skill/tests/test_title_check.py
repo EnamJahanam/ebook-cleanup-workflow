@@ -567,6 +567,37 @@ def test_the_number_of_this_magazine_issue(page, proven, unproven_number, status
     assert magazine(f"RasPi - Issue {unproven_number}", f"RasPi\n{page}")["issue_number"] == status
 
 
+@pytest.mark.parametrize("name, page, field, status", [
+    ("RasPi - Issue 25", "RasPi\nIssue 25\nIssue 26 on sale 12 October", "issue_number", "book_text"),
+    ("RasPi - Issue 25", "OCTOBER 2016 ISSUE 25\nIssue 26 on sale 12 October", "issue_number", "book_text"),
+    ("RasPi - October 2016", "OCTOBER 2016 ISSUE 25\nIssue 26 on sale 12 October", "date", "book_text"),
+    ("Linux Format - Issue 211", "Issue 211\nLXF212 will be on sale Tuesday 31 May", "issue_number", "book_text"),
+    ("RasPi - Issue 25", "Issue 25\nThe November edition goes on sale 12 October", "issue_number", "book_text"),
+    ("RasPi - Issue 26", "ISSUE 26\nON SALE 12 OCTOBER 2016", "issue_number", "not_found"),
+    ("RasPi - Issue 26", "ISSUE 26\nON SALE\n12 OCTOBER 2016", "issue_number", "not_found"),
+    ("New Scientist - 17 December 2016", "DOUBLE ISSUE\n17-30 December 2016\nNo 3104/5", "date", "book_text"),
+    ("New Scientist - Issue 3104", "DOUBLE ISSUE\n17-30 December 2016\nNo 3104/5", "issue_number", "book_text"),
+    ("New Scientist - Issue 17", "DOUBLE ISSUE\n17-30 December 2016\nNo 3104/5", "issue_number", "not_found"),
+    ("T3 - 14 May 2016", "SPECIAL ISSUE\n14 May 2016", "date", "book_text"),
+    ("T3 - Issue 25", "SPECIAL ISSUE\n50 BEST GADGETS\nNo 25", "issue_number", "book_text"),
+    ("T3 - Issue 25", "THE MUSIC ISSUE\n100 best songs\nIssue 25", "issue_number", "book_text"),
+    ("Vogue - Issue 800", "THE SEPTEMBER ISSUE\n800 PAGES", "issue_number", "not_found"),
+    ("RasPi - Issue 25", "ISSUE\n25", "issue_number", "book_text"),
+    ("RasPi - Issue 26", "ISSUE\n25/26\nOctober 2016", "issue_number", "book_text"),
+    ("RasPi - Issue 1412", "ISSUE\n1,412\nOctober 2016", "issue_number", "book_text"),
+    ("RasPi - May 2016", "ISSUE\n25 MAY 2016", "date", "book_text"),
+    ("RasPi - Issue 25", "ISSUE\n25 MAY 2016", "issue_number", "not_found")])
+def test_a_line_end_after_issue_and_a_line_with_on_sale(name, page, field, status):
+    assert magazine(name, page)[field] == status
+
+
+def test_a_comma_inside_a_number_of_the_name_is_left_alone():
+    assert set(magazine("Top 1,000 Games - October 2016", "TOP 1,000 GAMES\nOctober 2016").values()) == {
+        "book_text", "matches"}
+    assert magazine("T3 - 1,000 Gadgets - October 2016", "T3\n1,000 GADGETS\nOctober 2016")["other_words"] == "book_text"
+    assert "other_words" not in magazine("RasPi - Issue 1,412", "RasPi Issue 1,412")
+
+
 @pytest.mark.parametrize("page", ["ISSUE 26\nON SALE 12 OCTOBER 2016", "ISSUE 26\nON SALE\n12 OCTOBER 2016"])
 def test_the_date_of_the_next_issue_is_not_this_date(page):
     assert magazine("RasPi - 12 October 2016", f"RasPi\n{page}")["date"] == "not_found"
@@ -579,6 +610,7 @@ def test_the_date_of_the_next_issue_is_not_this_date(page):
     ("Saga", "SAGA\n12\nTO BE CONTINUED IN SAGA #13!", 12, 13, "not_found"),
     ("Saga", "SAGA\n12\nTO BE CONTINUED IN\nSAGA #13!", 12, 13, "not_found"),
     ("Saga", "SAGA #12\nSaga #13 is great", 12, 13, "uncertain"),
+    ("Saga", "SAGA #12\nSAGA #13 on sale May 15", 12, 13, "not_found"),
     ("Saga", "SAGA #1 IMAGE COMICS", 1, 2, "not_found"),
     ("Saga", "SAGA, Volume 2, Number 12", 12, 2, "not_found"),
     ("Batman", "BATMAN #1 Part One: I Am Gotham", 1, 2, "not_found")])
