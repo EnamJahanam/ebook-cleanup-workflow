@@ -76,6 +76,8 @@ def test_edge_positions():
     ("Programming in C++", "programming in c++"), ("Programming in C#", "programming in c#"),
     ("C++20", "c++ 20"), ("Issue #25", "issue 25"), ("Issue#25", "issue 25"), ("AT&T", "at t"),
     ("Ency\u00adclo\u00adpedia", "encyclopedia"), ("zero\u200bwidth", "zerowidth"),
-    ("The O\ufb03ce", "the office"), ("\u6771\u4eac", "\u6771\u4eac"), ("\ue000x", "x"), ("+ #", "")])
+    ("The O\ufb03ce", "the office"), ("\u6771\u4eac", "\u6771\u4eac"), ("\ue000x", "x"), ("+ #", ""),
+    ("A+B", "a b"), ("D3+K2", "d3 k2"), ("C##5", "c 5"), ("a_+b", "a b"),
+    ("Canal+", "canal+"), ("A+ Guide", "a+ guide")])
 def test_text_key(value, key):
     assert text_key(value) == key

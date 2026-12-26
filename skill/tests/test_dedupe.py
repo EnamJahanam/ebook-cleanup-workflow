@@ -144,3 +144,9 @@ def test_cpp_and_csharp_titles_are_distinct():
     manifest = [{"src": "a.pdf", "title": "Programming C++", "author": "Sam"},
                 {"src": "b.pdf", "title": "Programming C#", "author": "Sam"}]
     assert find_duplicates(inventory, manifest)["near_duplicates"] == []
+
+
+def test_plus_signs_used_as_spaces_in_a_file_name_still_match():
+    inventory = [ent("Programming+in+Python.pdf", "one"), ent("Programming in Python.pdf", "two")]
+    group, = find_duplicates(inventory)["near_duplicates"]
+    assert group["files"] == ["Programming in Python.pdf", "Programming+in+Python.pdf"]
