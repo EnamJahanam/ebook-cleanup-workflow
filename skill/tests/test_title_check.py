@@ -5,12 +5,16 @@ import pymupdf
 import pytest
 
 import apply
+import build_manifest
 import inventory
+import preflight
 import preview
+import publish
 import render_pages
+from metadata import _sibling_temp
 from preview import html_preview
 from run_state import plan_digest
-from test_metadata_epub import CONTAINER
+from test_metadata_epub import CONTAINER, make_epub
 from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
                          find_run, find_words, is_checked, pdf_pages_text, readings, unproven)
@@ -507,6 +511,7 @@ def test_a_plan_approved_with_a_value_that_preview_now_refuses_still_applies_and
     assert run.recover("resume")[0] == 0 and run.dst.is_file()
 
 
+@pytest.mark.skipif(not preflight.long_paths_allowed(), reason="Windows long paths are off")
 def test_a_name_as_long_as_the_system_allows_is_cleaned(tmp_path):
     run = Run(tmp_path, "r", "retain", title="Dune", body="Dune by Some Author")
     name = "Some Author - Dune " + "x" * 232 + ".pdf"
@@ -515,3 +520,61 @@ def test_a_name_as_long_as_the_system_allows_is_cleaned(tmp_path):
     run.dst = run.base / "Output" / "Books" / name
     run.publish()
     assert run.dst.is_file() and read(run.rep)[0]["ok"]
+
+
+def test_a_damaged_epub_member_is_one_conflict(tmp_path):
+    source, run = tmp_path / "src", tmp_path / "run"
+    source.mkdir()
+    book = make_epub(source)
+    book.write_bytes(book.read_bytes().replace(b"image data", b"other data"))
+    call(inventory, source, "--run-dir", run, "--output-root", tmp_path / "out", "--archive-mode", "retain")
+    call(build_manifest, run / "inventory.json", "-o", run / "manifest.json")
+    rows = read(run / "manifest.json")
+    rows[0]["title_reason"] = "fixture"
+    (run / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
+    call(preview, "--run-dir", run, expect=1)
+    conflict, = read(run / "preview.json")["conflicts"]
+    assert conflict.startswith("Cannot write metadata: in.epub: Bad CRC-32")
+
+
+def test_a_value_xml_cannot_hold_is_one_conflict(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    edit(run, publisher="Pub\uffffX")
+    assert previewed(run, expect=1)[0]["conflicts"] == ["a.pdf: publisher holds a control character"]
+
+
+PATH_CONFLICT = "a.pdf: output path is longer than this system allows. Use a shorter name or output folder."
+
+
+@pytest.mark.parametrize("action, folder", [("clean", "Books"), ("copy_only", "Books"), ("review", "_REVIEW")])
+def test_whole_path(tmp_path, monkeypatch, action, folder):
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    # Apply copies to <folder>/.pdf-cleanup-xxxxxxxx/<name>, which may hold 259 characters.
+    room = 259 - len(str(run.base / "Output" / folder / ".pdf-cleanup-xxxxxxxx")) - 1
+    inside, over = ("x" * (size - 4) + ".pdf" for size in (room, room + 1))
+    for allowed, name, expected in ((False, inside, []), (False, over, [PATH_CONFLICT]), (True, over, [])):
+        monkeypatch.setattr(preflight, "long_paths_allowed", lambda: allowed)
+        edit(run, action=action, dst=f"{folder}/{name}", title_reason="fixture")
+        assert previewed(run, expect=int(bool(expected)))[0]["conflicts"] == expected
+
+
+def test_stage_paths_are_the_ones_apply_creates(tmp_path):
+    source = tmp_path / "a.pdf"
+    source.write_bytes(b"x")
+    for name in ("b.pdf", "a much longer name than the marker.pdf"):
+        target = tmp_path / "out" / name
+        with publish.staged_copy(source, target) as stage:
+            temp = _sibling_temp(stage.path)
+            made = [*stage.path.parent.iterdir()]
+            temp.unlink()
+        assert max(len(str(path)) for path in made) == max(len(str(path)) for path in publish.stage_paths(target))
+
+
+def test_an_approved_plan_is_not_held_to_the_path_limit(tmp_path, monkeypatch):
+    run = Run(tmp_path, "r", "retain", title="Dune", body="Dune by Some Author")
+    run.approve()
+    monkeypatch.setattr(preflight, "long_paths_allowed", lambda: False)
+    monkeypatch.setattr(preflight, "MAX_PATH_LENGTH", 10)
+    assert previewed(run, expect=1)[0]["conflicts"] == [PATH_CONFLICT]
+    call(apply, run.man)
+    assert run.recover("resume")[0] == 0 and run.dst.is_file()

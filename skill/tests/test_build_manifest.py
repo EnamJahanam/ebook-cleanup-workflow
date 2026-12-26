@@ -401,22 +401,25 @@ def test_a_long_title_is_drafted_with_a_name_the_system_allows():
 def test_a_long_subtitle_is_left_out_of_the_drafted_name():
     title = "Main: " + "x" * 300
     row, = build_entries([inventoried("a.pdf", meta={"title": title, "author": "Pat Lee"})])
-    assert row["dst"] == "Books/Main.pdf" and row["title"] == title
+    assert row["dst"] == "Books/Pat Lee - Main.pdf" and row["title"] == title
     epub = {"title": [title], "authors": ["Pat Lee"], "primary_title": f"Rome: {title}",
             "main_title": "Rome: Main", "subtitle": "x" * 300}
     row, = build_entries([inventoried("a.epub", epub_meta=epub)])
-    assert row["dst"] == "Books/Rome_ Main.epub"
+    assert row["dst"] == "Books/Pat Lee - Rome_ Main.epub"
+    many = [f"Author Number {n}" for n in range(30)]
+    row, = build_entries([inventoried("a.epub", epub_meta=dict(epub, authors=many))])
+    assert row["dst"] == "Books/Rome_ Main.epub"                # the authors alone are too long
 
 
 @pytest.mark.parametrize("name, file", [
     ("b" * 251, "b" * 251 + ".pdf"),                          # exactly as long as allowed
     ("b" * 252, "b" * 251 + ".pdf"),                          # no space to cut at
     ("b" * 251 + " c", "b" * 251 + ".pdf"),                   # the space is the first character that does not fit
-    ("One, - " + "b" * 300, "One.pdf"),
-    ("CON " + "b" * 300, "_CON.pdf"),                         # cutting must not leave a device name
+    ("b" * 200 + ", - " + "c" * 300, "b" * 200 + ".pdf"),
+    ("A " + "b" * 300, "A " + "b" * 249 + ".pdf"),            # a space in the first half is no place to cut
 ])
 def test_a_name_is_cut_at_a_word(name, file):
-    assert _file_name(name, ".pdf") == file
+    assert _file_name(".pdf", name) == file
 
 
 def test_long_magazine_and_comic_names_are_cut():
@@ -442,5 +445,14 @@ def test_names_and_fields_a_system_cannot_store():
     assert control_field({"publisher": "Pub\x0bX"}) == "publisher"
     assert control_field({"authors": ["A\x00"]}) == "authors"
     assert control_field({"main_title": "A\x85"}) == "main_title"
+    for bad in ("\x7f", "\ufffe", "\uffff", "\ud800"):
+        assert control_field({"keywords": f"a{bad}"}) == "keywords"
+    assert control_field({"title": "\ufffd \U0001f600"}) is None
     assert control_field({"subject": "one\r\n\ttwo"}) is None
     assert control_field({"title_reason": "a\x0b", "title": "T"}) is None                 # never written to the file
+
+
+def test_a_long_name_in_a_script_without_spaces_keeps_as_much_as_fits():
+    name = _file_name(".pdf", "A " + "\u672c" * 300)
+    fits = 249 if os.name == "nt" else 83                     # 251 characters, or 251 bytes at three bytes each
+    assert name == "A " + "\u672c" * fits + ".pdf" and not name_too_long(name)

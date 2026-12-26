@@ -77,17 +77,18 @@ def _portable_component(value: str) -> str:
     return f"_{value}" if DEVICE.fullmatch(value.split(".")[0].rstrip(" ")) else value
 
 
-def _file_name(name: str, ext: str, short: str = "") -> str:
-    """A portable file name for name, or for short when that is too long, cut at a word if it must be."""
-    for value in (name, short):
-        if value and not name_too_long(file := _portable_component(value) + ext):
+def _file_name(ext: str, *names: str) -> str:
+    """A portable file name for the first of names that is short enough, or for the last one cut to fit."""
+    for name in names:
+        if not name_too_long(file := _portable_component(name) + ext):
             return file
-    text = _portable_component(short or name)
+    text = _portable_component(names[-1])
     end = min(len(text), 255)
     while name_too_long(text[:end] + ext):
         end -= 1
+    # Cut at a word, unless that would throw away more than half of what fits.
     space = text.rfind(" ", 0, end + 1)
-    return _portable_component(text[:space if space > 0 else end].rstrip(" .-,;")) + ext
+    return _portable_component(text[:space if space >= end / 2 else end].rstrip(" .-,;")) + ext
 
 
 def _review_destination(source: PurePosixPath) -> str:
@@ -251,7 +252,7 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
                 entry["reason"] = f"Comic archive is not usable: {error}"
                 continue
             entry.update(type="comic", action="clean", title=stem,
-                         dst=f"Comics/{_file_name(stem, '.cbz')}",
+                         dst=f"Comics/{_file_name('.cbz', stem)}",
                          reason="Comic archive. Confirm the series, number and year from the cover.")
             if comic_info := item.get("comic_info"):
                 entry["evidence"].append({"source": "comic_info", "fields": comic_info})
@@ -325,14 +326,15 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             name = normalize_magazine(issue_clue)
             label = name.split(" - ")[0]
             entry.update(type="magazine", action="clean", title=name,
-                         dst=f"Magazines/{_file_name(name, ext)}",
+                         dst=f"Magazines/{_file_name(ext, name)}",
                          subject=f"{label} magazine issue", keywords=label, keyword_mode="merge",
                          reason="Issue details in the filename or document support a magazine")
         elif book:
             display_author = " & ".join(entry["authors"] if "authors" in entry else split_creators(author))
-            name = f"{display_author} - {entry['title']}" if display_author else entry["title"]
-            main_title = entry.get("main_title") or entry["title"].partition(": ")[0]
-            entry.update(type="book", action="clean", dst=f"Books/{_file_name(name, ext, main_title)}",
+            by = f"{display_author} - " if display_author else ""
+            main_title = entry.get("main_title") or entry["title"].partition(": ")[0] or entry["title"]
+            name = _file_name(ext, by + entry["title"], by + main_title, main_title)
+            entry.update(type="book", action="clean", dst=f"Books/{name}",
                          reason="Book format, embedded title and creator, or printed ISBN supports a book")
     _review_collisions(entries)
     return entries

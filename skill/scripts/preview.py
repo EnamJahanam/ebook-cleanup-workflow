@@ -13,8 +13,9 @@ from urllib.parse import quote
 from comic_info import comic_archives
 from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
 from metadata import keyword_changes, proposed_keywords, read_pdf_stores, trial_write
-from preflight import library_path, checked_target, check_collisions, control_field, name_too_long
+from preflight import library_path, checked_target, check_collisions, control_field, name_too_long, path_too_long
 from archive_metadata import capture_mtime
+from publish import stage_paths
 from render_pages import render_record_path, source_key, validate_descriptors
 from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
 from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
@@ -141,6 +142,10 @@ def preview(directory, config, manifest):
                 continue
             if root == output and any(name_too_long(part) for part in rel.split("/")):
                 conflicts.append(f"{src}: output name is longer than this system allows")
+                continue
+            if root == output and any(path_too_long(path) for path in stage_paths(output / rel)):
+                conflicts.append(f"{src}: output path is longer than this system allows. "
+                                 "Use a shorter name or output folder.")
                 continue
             try:
                 dst = checked_target(root, rel, portable=root == output)

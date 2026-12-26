@@ -376,3 +376,12 @@ def test_an_epub_trial_write_raises_what_the_writer_raises_and_closes_the_file(t
         trial_write(book, {"title": "T", "authors": ["Jon A", "Ann B"], "author": "Jon A; Ann B"})
     assert book.read_bytes() == before
     book.rename(tmp_path / "moved.epub")
+
+
+def test_an_epub_trial_write_finds_a_damaged_member_that_the_writer_would_copy(tmp_path):
+    book = make_epub(tmp_path)
+    book.write_bytes(book.read_bytes().replace(b"image data", b"other data"))         # art.png is not in the spine
+    for write in (trial_write, write_epub_meta):
+        with pytest.raises(zipfile.BadZipFile, match="CRC"):
+            write(book, {"title": "New"})
+    book.rename(tmp_path / "moved.epub")

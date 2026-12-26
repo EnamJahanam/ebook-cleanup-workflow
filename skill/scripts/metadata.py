@@ -510,6 +510,7 @@ def trial_write(path: Path, entry: dict) -> dict:
         package = EpubPackage(archive, entry.get("epub_rootfile"))
         current = observe_epub(package)
         _update_epub_metadata(package, entry)
+        package.member_hashes()             # the writer copies every member, so a damaged one stops it
     return {"title": current["full_title"], "keywords": "",
             **{field: current[field] for field in ("author", "publisher", "subject", "isbn", "date")}}
 
