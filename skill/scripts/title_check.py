@@ -59,10 +59,11 @@ LOOSE = "the printed spelling differs"
 # A space here matches any white space, so a marker may run over a line end. Only `books by` may not:
 # PENGUIN BOOKS above `by Jane Roe` is a publisher and an author.
 OTHER_BOOKS = re.compile((
-    r"\b(?:also (?:by|in|available|published|from)|by the same author|other (?:books|titles|works|novels)|"
+    r"\b(?:also (?:by|published|from)|by the same author|other (?:books|titles|works|novels)|"
     r"(?:more|further) (?:books|titles|novels) (?:by|from|in)|(?:books|novels|titles)(?:[^\S\n]+by| in this series)|"
     r"previous titles|you (?:may|might) also (?:like|enjoy)|coming soon|forthcoming|du m[eê]me auteur|"
-    r"del mismo autor|vom selben autor|dello stesso autore)\b|^[^\S\n]*works by\b").replace(" ", r"\s+"), re.I | re.M)
+    r"del mismo autor|vom selben autor|dello stesso autore)\b|"
+    r"^[^\S\n]*(?:works by|also in|also available)\b").replace(" ", r"\s+"), re.I | re.M)
 PRAISE = re.compile(r"\b(?:praise|acclaim) for\b", re.I)
 GENERIC = frozenset(("introduction", "contents", "table of contents", "preface", "foreword", "prologue", "dedication",
                      "acknowledgements", "acknowledgments", "copyright", "cover", "title page", "index", "untitled",
@@ -75,7 +76,9 @@ CARRIES_ON = frozenset(("and", "&", "for", "of", "to"))
 CARRIES_OVER_A_BLANK = frozenset(("and", "&", "of"))
 BESIDE = frozenset(("by", "copyright", "written", "edited", "translated", "illustrated", "edition", "volume", "vol",
                     "revised", "updated"))
-ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth")
+# 2nd edition, 2020 edition, 40th anniversary edition or third revised edition
+EDITION = re.compile(r"(?:(?:\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|"
+                     r"twelfth|anniversary|revised) ){1,3}edition\b")
 # A mark that ends a phrase. A plain hyphen joins words, so it ends one only between spaces.
 MARKS = r".,:;!?()\[\]{}|/\"\u201c\u201d\u00ab\u00bb\u2012-\u2015\u00a9\u00ae\u2122\u2022\u00b7="
 STOP = re.compile(rf"[{MARKS}]|\s-\s")
@@ -182,13 +185,15 @@ def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple
         return PART if cut else WHOLE
 
     def after(at: int) -> int:
-        following = [word.text for word in words[at:at + max(len(own_subtitle), 2)]]
+        following = [word.text for word in words[at:at + max(len(own_subtitle), 4)]]
         if not following or (own_subtitle and following[:len(own_subtitle)] == own_subtitle):
             return WHOLE
-        if words[at].joined or want[-1] in JOINERS:         # LORD OF / THE RINGS: a title that ends so needs more
+        # LORD OF / THE RINGS and GUNS, GERMS: a title that ends so needs more
+        comma = "," in words[at].gap
+        if words[at].joined or comma or want[-1] in JOINERS:
             if following[:2] == ["a", "novel"]:
                 return after(at + 2)
-            if following[1:2] == ["edition"] and (following[0].isdecimal() or ORDINAL.fullmatch(following[0])):
+            if EDITION.match(" ".join(following)) or (comma and following[0].isdecimal()):
                 return WHOLE
             return joined_word(words[at])
         blank = re.search(r"\n\s*\n", words[at].gap)
@@ -219,12 +224,14 @@ def _best(pages: list[Page], look) -> Hit | None:
 
 def _other_books(title: str, text: str) -> int:
     """Where a list of other books starts on a page, or its end. A marker that is part of the title is none."""
-    own = None
+    own, at = None, 0
     for marker in OTHER_BOOKS.finditer(text):
         if own is None:
             want, words = [word.text for word in _words(title)], _words(text)
-            own = [(words[at].start, words[at + len(want) - 1].end) for at in _runs(want, words)]
-        if not any(start < marker.end() and marker.start() < end for start, end in own):
+            own = [(words[run].start, words[run + len(want) - 1].end) for run in _runs(want, words)]
+        while at < len(own) and own[at][1] <= marker.start():       # both lists are in page order
+            at += 1
+        if at == len(own) or own[at][0] >= marker.end():
             return text.rfind("\n", 0, marker.start()) + 1
     return len(text)
 
@@ -281,11 +288,22 @@ ROLES = frozenset((
     "the", "author", "authors", "written", "edited", "editor", "editors", "translated", "translator", "illustrated",
     "illustrator", "story", "text", "art", "illustrations", "photographs", "foreword", "introduction", "afterword",
     "copyright", "dr", "prof", "professor", "sir", "rev", "mr", "mrs", "ms", "ph", *SUFFIXES))
+WIDE = re.compile(r"[^\S\n]{2}|\t")         # wide spaces between two words on one line
 SHORTENED = frozenset(("st", "dr", "prof", "mr", "mrs", "ms", "rev"))       # a point after these ends no phrase
-# Edited with an introduction by Jane Doe names the editor. A `by` between the two starts another name.
-HELPER = re.compile(r"\b(?:translated(?:\s+from(?:\s+the)?\s+\w+)?|translation|foreword|preface|introduction|afterword|cover(?:\s+(?:design|art))?|"
-                    r"designed)\s+by\W*$", re.I)
-EDITED = re.compile(r"\bedited\b(?:(?!\bby\b)[^.:;])*\bby\W*$", re.I)
+# The words before a name that credit it: translated from the Spanish by, or translated by Ann Lee and. The first
+# role word decides, so Edited with an introduction by Jane Doe names the editor.
+CREDIT = re.compile(
+    r"\b(edited|translated|translation|translator|foreword|preface|introduction|afterword|notes|annotated|cover|designed)\b"
+    r"(?:(?!\bby\b)[^.:;])*\bby\b\W*"
+    # Earlier names. Each part starts and ends in one way only, so a long list is still read in one pass.
+    r"(?:(?=\w)(?:(?!\b(?:and|by)\b)[^.,:;&\n]|(?<=\b\w)\.)+(?:\n\s*)?(?:,\s*and\b|,|&|and\b)\s*)*"
+    r"(?:(?:dr|prof|professor|sir|rev|mrs?|ms)\b\.?\s*)?$", re.I)
+
+
+def _helps(lead: str) -> bool:
+    """Whether the lines before a name credit it as translator, foreword writer or designer."""
+    credit = CREDIT.search(lead)
+    return bool(credit and credit[1].lower() != "edited")
 
 
 def _name_parts(name: str) -> list[str]:
@@ -378,6 +396,13 @@ def _quoted(before: str, above: str, title: str) -> bool:
 def _author_on(name: str, number: int, text: str, title: str) -> Hit | None:
     words, best = _words(text), None
     title_words = {word.text for word in _words(title)}
+    # The page with the title as points, so Introduction to Algorithms by Jane Doe credits no introduction.
+    untitled = list(text)
+    for part in (title, *title.split(": ")):
+        want = [word.text for word in _words(part)]
+        for at in _runs(want, words):
+            start, end = words[at].start, words[at + len(want) - 1].end
+            untitled[start:end] = "." * (end - start)
 
     def tied(at: int) -> bool:
         """Whether words[at] and the word before it read as one phrase. The point of an initial ends none."""
@@ -388,16 +413,22 @@ def _author_on(name: str, number: int, text: str, title: str) -> Hit | None:
         return (word.text.isdecimal() or word.text in ROLES or word.text in title_words or _between(text, word))
 
     for first, last, note, turned in _name_runs(name, text, words):
-        clear = ((first == 0 or not tied(first) or outside(words[first - 1]))
-                 and (last + 1 == len(words) or not tied(last + 1) or outside(words[last + 1])))
+        # Wide spaces split Jane Doe   John Roe, unless the name itself is printed with wide spaces.
+        wide = first < last and not any(WIDE.search(word.gap) for word in words[first + 1:last + 1])
+
+        def ends(at: int) -> bool:
+            return not tied(at) or (wide and WIDE.search(words[at].gap) is not None)
+        clear = ((first == 0 or ends(first) or outside(words[first - 1]))
+                 and (last + 1 == len(words) or ends(last + 1) or outside(words[last + 1])))
         if turned and not clear:
             continue                                # Mary Smith, John Brown does not name John Smith
         start = words[first].start
         above, _, before = text[max(start - 300, 0):start].rpartition("\n")
         above = above.rstrip().rpartition("\n")[2]
+        lead = "\n".join([line for line in "".join(untitled[max(start - 300, 0):start]).split("\n") if line.strip()][-3:])
         if not clear:
             problem = "printed only as part of a longer name"
-        elif HELPER.search(before if before.strip() else above) and not EDITED.search(f"{above}\n{before}"):
+        elif _helps(lead):
             problem = "printed only as translator, foreword writer or designer"
         elif _quoted(before, above, title):
             problem = "printed only as the source of a quotation"

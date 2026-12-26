@@ -152,7 +152,10 @@ def test_a_name_printed_as_proposed_is_proven(name):
     ("Jane Doe", "Illustrated by\nJane Doe", ""), ("JRR Tolkien", "J. R. R. Tolkien", ""),
     *(("Jane Doe", page, "") for page in (
         "Edited with an introduction by Jane Doe", "Edited, with an introduction by\nJane Doe",
-        "Edited with an\nintroduction by Jane Doe", "Edited and translated by Jane Doe")),
+        "Edited with an\nintroduction by Jane Doe", "Edited and translated by Jane Doe",
+        "Edited\nwith an introduction\nby Jane Doe", "Translated by Ann Lee\nJane Doe",
+        "Translated by Ann Lee\nJohn Roe and Jane Doe", "With an introduction by the author\nJane Doe",
+        "Jane Doe   John Roe", "John Roe\tJane Doe")),
     ("Mary Smith-Jones", "Mary Smith\u2013Jones", SPELLING), ("Mary Smith-Jones", "Mary Smith\u2012Jones", SPELLING),
     ("Kurt Vonnegut", "Kurt Vonnegut Jr.", ""), ("Plato", "word " * 40 + "by Plato", ""),
     ("John Smith", "\u201cgood\u201d Stephen King\nJohn Smith", ""),
@@ -178,6 +181,35 @@ def test_an_author_printed_in_another_usual_form(name, page, note):
         "Edited by Ann Lee\nIntroduction", "Edited by Ann Lee. Introduction"))])
 def test_an_author_who_is_only_part_of_what_is_printed(name, page, note):
     assert author(name, page) == ("uncertain", note)
+
+
+@pytest.mark.parametrize("name, page", [
+    ("Gregory Rabassa", "TRANSLATED FROM THE SPANISH\nBY GREGORY RABASSA"), ("Jane Doe", "With an introduction\n\nby Jane Doe"),
+    ("Jane Doe", "Translated by Ann Lee and Jane Doe"), ("Jane Doe", "Translated by Ann Lee, J. Poe and Jane Doe"),
+    ("Jane Doe", "Translated by\nAnn Lee\nand Jane Doe"),
+    ("Richard Pevear", "Translated and Annotated by\nRichard Pevear and Larissa Volokhonsky"),
+    ("Larissa Volokhonsky", "Translated and Annotated by\nRichard Pevear and Larissa Volokhonsky"),
+    ("Gregory Hays", "A NEW TRANSLATION,\nWITH AN INTRODUCTION,\nBY GREGORY HAYS"),
+    ("Jane Doe", "Introduction and notes by Jane Doe"), ("Jane Doe", "Translated from the Ancient Greek by Jane Doe"),
+    ("Jane Doe", "Foreword by Dr. Jane Doe")])
+def test_a_translator_or_foreword_writer_in_any_layout(name, page):
+    assert author(name, page) == ("uncertain", HELPER)
+
+
+@pytest.mark.parametrize("value, page", [
+    ("Introduction to Algorithms", "INTRODUCTION TO\nALGORITHMS\nby Jane Doe"),
+    ("Notes from Underground", "Notes from Underground\nby Jane Doe"), ("Emma: An Introduction", "EMMA\nAn Introduction\nby Jane Doe"),
+    ("Emma", "Translated from the French\nEMMA\nby Jane Doe")])
+def test_a_role_word_in_the_title_names_no_translator(value, page):
+    assert author("Jane Doe", page, value) == ("book_text", "")
+
+
+def test_wide_spaces_split_two_names_but_not_one_spaced_name():
+    assert author("Gabriel Garcia", "GABRIEL   GARCIA   MARQUEZ") == ("uncertain", LONGER_NAME)
+    assert author("Gabriel Garcia Marquez", "GABRIEL   GARCIA   MARQUEZ") == ("book_text", "")
+    assert author("Rumi", "JALAL   RUMI") == ("uncertain", LONGER_NAME)
+    assert title("Gone Girl", (1, "GONE   GIRL")) == ("book_text", "")
+    assert title("Gone", (1, "GONE   GIRL")) == ("uncertain", LONGER)
 
 
 def test_the_title_beside_an_author_is_not_part_of_the_name():
@@ -206,6 +238,10 @@ def test_a_title_may_be_followed_by_its_own_subtitle(value, subtitle, page):
     ("Other Works", "OTHER WORKS\nJane Roe"), ("Forthcoming", "FORTHCOMING"),
     ("The Other Books of Moses", "THE OTHER BOOKS OF MOSES"), ("Selected Novels", "SELECTED NOVELS\nby Jane Roe"),
     ("Dune", "DUNE\n\nTo my parents"), ("Dune", "DUNE\n\nFor Anna"), ("Dune", "DUNE\n\nThe first book of the series"),
+    ("Dune", "Dune, Frank Herbert"), ("Emma", "Emma, 2nd Edition"), ("Emma", "EMMA,\na novel"), ("Dune", "DUNE, 1965"),
+    ("Dune", "DUNE,\nby Frank Herbert"), ("Dune", "DUNE,"), ("Rome", "ROME: LATIN AND GREEK"),
+    ("Emma", "The heroine is also in love\nEMMA"), ("Emma", "This book is also available as an ebook\nEMMA"),
+    ("Dune", "DUNE 40th Anniversary Edition"), ("Emma", "Emma Revised Edition"), ("Emma", "Emma Third Revised Edition"),
     ("Outliers", "OUTLIERS\nTHE STORY OF SUCCESS"), ("Emma", "EMMA\nTHE INTERNATIONAL BESTSELLER"),
     ("Emma", "PENGUIN BOOKS\nby Jane Roe\nEMMA"), ("Emma", "Emma 2020 Edition"), ("Lord of", "LORD OF"),
     ("The World We Live In", "THE WORLD WE LIVE IN\nFrank Herbert"), ("Emma", "Emma 2nd Edition"), ("Emma", "Emma Sixth Edition"), ("Emma", "EMMA A Novel"),
@@ -221,6 +257,8 @@ def test_more_titles_printed_with_another_spelling(value, page):
 
 
 @pytest.mark.parametrize("value, page, note", [
+    ("Guns", "GUNS, GERMS, AND STEEL", LONGER), ("Eats", "EATS, SHOOTS & LEAVES", LONGER),
+    ("The Lion", "THE LION,\nTHE WITCH\nAND THE\nWARDROBE", LONGER), ("Thinking", "THINKING,\nFAST AND SLOW", LONGER),
     ("Lord of", "LORD OF\nTHE RINGS", LONGER), ("Man in", "MAN IN\n\nTHE HIGH CASTLE", LONGER),
     ("Man in", "MAN IN THE HIGH CASTLE", LONGER), ("Emma", "EMMA 2020", NUMBER), ("Dune", "24 DUNE\ntext", NUMBER), ("Catch", "CATCH 22", NUMBER), ("Foundation", "SECOND FOUNDATION", LONGER),
     ("Season", "THE FIFTH SEASON", LONGER), ("Emma", "EMMA A Novel Approach", LONGER), ("Hobbit", "THE\n\nHOBBIT", LONGER),
@@ -228,7 +266,7 @@ def test_more_titles_printed_with_another_spelling(value, page):
     ("Pride", "PRIDE\n&\nPREJUDICE", LONGER), ("War", "WAR\n& PEACE\nLeo Tolstoy", LONGER), ("Peace", "WAR &\nPEACE", LONGER),
     *(("Stardust", f"{marker}\nStardust", OTHERS) for marker in (
         "ALSO\nBY NEIL GAIMAN", "ALSO  BY  NEIL GAIMAN", "BY THE\nSAME AUTHOR", "ALSO IN THIS SERIES", "Previous titles",
-        "DU MEME AUTEUR", "Works by Neil Gaiman", "Novels by Neil Gaiman", "Books  by Neil Gaiman"))])
+        "Also available", "DU MEME AUTEUR", "Works by Neil Gaiman", "Novels by Neil Gaiman", "Books  by Neil Gaiman"))])
 def test_more_titles_that_prove_nothing(value, page, note):
     assert title(value, (1, page)) == ("uncertain", note)
 
@@ -304,6 +342,20 @@ def test_a_page_of_blanks_is_read_quickly(blank):
     started = time.monotonic()
     title("Dune", (1, page)), author("Frank Herbert", page), find_phrase("Dune Messiah", [(1, page)])
     assert time.monotonic() - started < 15
+
+
+def test_a_title_that_is_itself_a_marker_is_read_quickly():
+    page = "coming soon x\n" * 15000
+    started = time.monotonic()
+    assert title("Coming Soon", (1, page)) == ("uncertain", LONGER)
+    assert time.monotonic() - started < 5            # 0.3 s, or 10 s if each marker is compared with each title
+
+
+def test_a_long_list_of_translators_is_read_quickly():
+    page = f"translated by {'a  ,  ' * 40}x\nJane Doe"
+    started = time.monotonic()
+    assert author("Jane Doe", page) == ("book_text", "")
+    assert time.monotonic() - started < 5
 
 
 def test_only_the_first_five_epub_sections_are_front_pages():
