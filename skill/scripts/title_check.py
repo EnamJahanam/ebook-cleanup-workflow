@@ -56,20 +56,22 @@ class Hit(NamedTuple):
 
 LOOSE = "the printed spelling differs"
 # From a line that announces other books to the end of the page, a title belongs to another book.
-# A space here matches any white space, so a marker may run over a line end.
+# A space here matches any white space, so a marker may run over a line end. Only `books by` may not:
+# PENGUIN BOOKS above `by Jane Roe` is a publisher and an author.
 OTHER_BOOKS = re.compile((
     r"\b(?:also (?:by|in|available|published|from)|by the same author|other (?:books|titles|works|novels)|"
-    r"(?:more|further) (?:books|titles|novels) (?:by|from|in)|(?:books|novels|titles) (?:by|in this series)|"
+    r"(?:more|further) (?:books|titles|novels) (?:by|from|in)|(?:books|novels|titles)(?:[^\S\n]+by| in this series)|"
     r"previous titles|you (?:may|might) also (?:like|enjoy)|coming soon|forthcoming|du m[eê]me auteur|"
-    r"del mismo autor|vom selben autor|dello stesso autore)\b|^\s*works by\b").replace(" ", r"\s+"), re.I | re.M)
+    r"del mismo autor|vom selben autor|dello stesso autore)\b|^[^\S\n]*works by\b").replace(" ", r"\s+"), re.I | re.M)
 PRAISE = re.compile(r"\b(?:praise|acclaim) for\b", re.I)
 GENERIC = frozenset(("introduction", "contents", "table of contents", "preface", "foreword", "prologue", "dedication",
                      "acknowledgements", "acknowledgments", "copyright", "cover", "title page", "index", "untitled",
                      "chapter 1", "chapter one", "about the author"))
 ARTICLES = frozenset(("a", "an", "the"))
 JOINERS = frozenset(("and", "&", "at", "for", "from", "in", "of", "on", "to", "with", *ARTICLES))
-# A next line that starts so continues the title. After a blank line, "To my parents" is a dedication.
-CARRIES_ON = frozenset(("and", "&", "for", "of", "to", "the"))
+# A next line that starts so continues the title. After a blank line, "To my parents" is a dedication. A line
+# that starts with `the` is more often a subtitle or praise.
+CARRIES_ON = frozenset(("and", "&", "for", "of", "to"))
 CARRIES_OVER_A_BLANK = frozenset(("and", "&", "of"))
 BESIDE = frozenset(("by", "copyright", "written", "edited", "translated", "illustrated", "edition", "volume", "vol",
                     "revised", "updated"))
@@ -146,6 +148,7 @@ def _loose(text: str) -> str:
     """The same text with ordinary typesetting differences removed."""
     text = re.sub(r"(\w)[-\u2010\u00ad][ \t]*\n[ \t]*(\w)", r"\1\2", _lines(text))  # a word broken over two lines
     text = text.replace("\u00ad", "-")          # many PDF fonts give a visible hyphen as a soft hyphen
+    text = re.sub(r"(?<=[^\W\d_])[\u2012\u2013](?=[^\W\d_])", "-", text)       # Smith-Jones with a longer dash
     text = re.sub(r"(?<!\w)\w(?:[ \t\u00a0]\w){2,}(?!\w)", lambda m: re.sub(r"\s", "", m[0]), text)      # D U N E
     text = re.sub(r"(?<=[^\W\d_])[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+", "", text)                    # a footnote mark
     # Latin, Greek and Cyrillic marks, and Arabic vowel marks
@@ -182,10 +185,10 @@ def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple
         following = [word.text for word in words[at:at + max(len(own_subtitle), 2)]]
         if not following or (own_subtitle and following[:len(own_subtitle)] == own_subtitle):
             return WHOLE
-        if words[at].joined:
+        if words[at].joined or want[-1] in JOINERS:         # LORD OF / THE RINGS: a title that ends so needs more
             if following[:2] == ["a", "novel"]:
                 return after(at + 2)
-            if ORDINAL.fullmatch(following[0]) and following[1:2] == ["edition"]:
+            if following[1:2] == ["edition"] and (following[0].isdecimal() or ORDINAL.fullmatch(following[0])):
                 return WHOLE
             return joined_word(words[at])
         blank = re.search(r"\n\s*\n", words[at].gap)
@@ -279,8 +282,10 @@ ROLES = frozenset((
     "illustrator", "story", "text", "art", "illustrations", "photographs", "foreword", "introduction", "afterword",
     "copyright", "dr", "prof", "professor", "sir", "rev", "mr", "mrs", "ms", "ph", *SUFFIXES))
 SHORTENED = frozenset(("st", "dr", "prof", "mr", "mrs", "ms", "rev"))       # a point after these ends no phrase
-HELPER = re.compile(r"\b(?:translated|translation|foreword|preface|introduction|afterword|cover(?:\s+(?:design|art))?|"
+# Edited with an introduction by Jane Doe names the editor. A `by` between the two starts another name.
+HELPER = re.compile(r"\b(?:translated(?:\s+from(?:\s+the)?\s+\w+)?|translation|foreword|preface|introduction|afterword|cover(?:\s+(?:design|art))?|"
                     r"designed)\s+by\W*$", re.I)
+EDITED = re.compile(r"\bedited\b(?:(?!\bby\b)[^.:;])*\bby\W*$", re.I)
 
 
 def _name_parts(name: str) -> list[str]:
@@ -392,7 +397,7 @@ def _author_on(name: str, number: int, text: str, title: str) -> Hit | None:
         above = above.rstrip().rpartition("\n")[2]
         if not clear:
             problem = "printed only as part of a longer name"
-        elif HELPER.search(before if before.strip() else above):
+        elif HELPER.search(before if before.strip() else above) and not EDITED.search(f"{above}\n{before}"):
             problem = "printed only as translator, foreword writer or designer"
         elif _quoted(before, above, title):
             problem = "printed only as the source of a quotation"
