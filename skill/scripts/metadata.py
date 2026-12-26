@@ -274,19 +274,23 @@ def _write_xmp_isbn(pdf, isbn):
     stream.write(ET.tostring(root.getroottree(), encoding="utf-8"))
 
 
+def _pdf_stores(pdf) -> tuple[dict, dict]:
+    info = {field: str(pdf.docinfo.get(key, "")) for field, key in INFO_FIELDS.items()}
+    xmp = pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True)
+    properties = {}
+    for field, key in XMP_FIELDS.items():
+        values = metadata_values(xmp.get(key))
+        properties[field] = values if field in {"author", "publisher", "date"} else next(iter(values), "")
+    stream = pdf.Root.get("/Metadata")
+    descriptions = _xmp_descriptions(parse_xml(BytesIO(stream.read_bytes()))) if stream is not None else []
+    for key, tag in XMP_IDENTIFIERS.items():
+        properties[key] = [_identifier_value(el, attr) for el, attr in _identifier_locations(descriptions, tag)]
+    return info, properties
+
+
 def read_pdf_stores(path: Path) -> tuple[dict, dict, bool]:
     with pikepdf.open(path, attempt_recovery=False) as pdf:
-        info = {field: str(pdf.docinfo.get(key, "")) for field, key in INFO_FIELDS.items()}
-        xmp = pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True)
-        properties = {}
-        for field, key in XMP_FIELDS.items():
-            values = metadata_values(xmp.get(key))
-            properties[field] = values if field in {"author", "publisher", "date"} else next(iter(values), "")
-        stream = pdf.Root.get("/Metadata")
-        descriptions = _xmp_descriptions(parse_xml(BytesIO(stream.read_bytes()))) if stream is not None else []
-        for key, tag in XMP_IDENTIFIERS.items():
-            properties[key] = [_identifier_value(el, attr) for el, attr in _identifier_locations(descriptions, tag)]
-        return info, properties, pdf.is_encrypted
+        return *_pdf_stores(pdf), pdf.is_encrypted
 
 
 def _edit_pdf(pdf, entry: dict) -> None:
@@ -493,30 +497,55 @@ def write_epub_meta(path: Path, entry: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def trial_write(path: Path, entry: dict) -> dict:
-    """Make the writer's edit of a PDF or EPUB in memory, save nothing, and return the values the file holds now.
+def _distinct(values) -> list[str]:
+    """The nonblank values, each once."""
+    found = {}
+    for value in values:
+        if value.strip():
+            found.setdefault(normalized(value), value)
+    return list(found.values())
 
-    Raises what the writer would raise."""
+
+def _pdf_values(pdf) -> dict:
+    """Every value of each field in either store of an open PDF."""
+    info, xmp = _pdf_stores(pdf)
+    authors = xmp["author"]
+    if split_creators(info["author"]) and not creators_agree(info["author"], authors):
+        authors = [*authors, info["author"]]        # two stores that name different creators
+    isbns = [isbn13(value) for value in (info["isbn"], *xmp["dc:identifier"], *xmp["xmp:Identifier"])]
+    values = {**{field: [info[field], xmp[field]] for field in ("title", "subject")}, "subtitle": [],
+              "author": authors, "publisher": xmp["publisher"], "date": xmp["date"],
+              "keywords": keyword_tokens(info["keywords"]) + keyword_tokens(xmp["keywords"]),
+              "isbn": [value for value in isbns if value]}
+    return {field: _distinct(found) for field, found in values.items()}
+
+
+def _epub_values(package: EpubPackage) -> dict:
+    """Every value of each field in an EPUB package. The main title comes first."""
+    main, subtitle = package.titles()
+    titles = [main, *(el for el in package.elements("title") if el is not main and el is not subtitle)]
+    elements = {"title": titles, "subtitle": [subtitle], "author": package.authors(),
+                **{field: package.elements(field) for field in ("publisher", "subject", "date")}}
+    values = {field: _distinct([normalized(_dc_text(el)) for el in found]) for field, found in elements.items()}
+    return {**values, "keywords": [], "isbn": _selected_isbns(package.elements("identifier"))}
+
+
+def trial_write(path: Path, entry: dict) -> dict:
+    """Make the writer's edit of a PDF or EPUB in memory and save nothing.
+
+    Returns every value of each field before and after the edit. Raises what the writer would raise."""
     path = Path(path)
     if path.suffix.lower() == ".pdf":
-        info, xmp, _ = read_pdf_stores(path)
         with pikepdf.open(path, attempt_recovery=False) as pdf:
+            before = _pdf_values(pdf)
             _edit_pdf(pdf, entry)
-        authors = [name for name in xmp["author"] if name.strip()]
-        if not creators_agree(info["author"], authors):
-            # Two stores that name different creators both stay in the file.
-            authors = list(dict.fromkeys(authors + split_creators(info["author"])))
-        isbns = [isbn13(value) for value in (info["isbn"], *xmp["dc:identifier"], *xmp["xmp:Identifier"])]
-        return {"title": info["title"] or xmp["title"], "author": authors, "publisher": "; ".join(xmp["publisher"]),
-                "subject": info["subject"] or xmp["subject"], "keywords": info["keywords"] or xmp["keywords"],
-                "isbn": list(dict.fromkeys(value for value in isbns if value)), "date": "; ".join(xmp["date"])}
+            return {"before": before, "after": _pdf_values(pdf)}
     with zipfile.ZipFile(path) as archive:
         package = EpubPackage(archive, entry.get("epub_rootfile"))
-        current = observe_epub(package)
+        before = _epub_values(package)
         _update_epub_metadata(package, entry)
         package.member_hashes()             # the writer copies every member, so a damaged one stops it
-    return {"title": current["full_title"], "keywords": "",
-            **{field: current[field] for field in ("author", "publisher", "subject", "isbn", "date")}}
+        return {"before": before, "after": _epub_values(package)}
 
 
 def resolve_ebook_meta(explicit: str | None = None) -> str | None:

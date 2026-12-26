@@ -333,8 +333,10 @@ def test_a_trial_write_reports_current_values_and_leaves_the_file_alone(tmp_path
     path = make_pdf(tmp_path, author="Old")
     before = path.read_bytes()
     current = trial_write(path, {"title": "New", "author": "Ann Lee", "keywords": "k", "isbn": "9780486248981"})
-    assert current == {"title": "Old", "author": ["Old"], "publisher": "", "subject": "", "keywords": "",
-                       "isbn": [], "date": ""}
+    empty = dict.fromkeys(("title", "subtitle", "author", "publisher", "subject", "keywords", "date", "isbn"), [])
+    assert current == {"before": {**empty, "title": ["Old"], "author": ["Old"]},
+                       "after": {**empty, "title": ["New"], "author": ["Ann Lee"], "keywords": ["k"],
+                                 "isbn": ["9780486248981"]}}
     assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [path.name]
     path.rename(tmp_path / "moved.pdf")                       # no handle is left open
 
@@ -343,10 +345,13 @@ def test_a_trial_write_reads_both_pdf_stores(tmp_path):
     path = make_pdf(tmp_path)
     write_pdf_meta(path, {"title": "T", "author": "Smith & Sons; Lee", "authors": ["Smith & Sons", "Lee"],
                           "publisher": "Pub", "subject": "Sub", "keywords": "k", "isbn": "9780486248981"})
-    assert trial_write(path, {}) == {"title": "T", "author": ["Smith & Sons", "Lee"], "publisher": "Pub",
-                                     "subject": "Sub", "keywords": "k", "isbn": ["9780486248981"], "date": ""}
+    held = {"title": ["T"], "subtitle": [], "author": ["Smith & Sons", "Lee"], "publisher": ["Pub"],
+            "subject": ["Sub"], "keywords": ["k"], "date": [], "isbn": ["9780486248981"]}
+    assert trial_write(path, {}) == {"before": held, "after": held}
     differs = structured_pdf(tmp_path / "differs.pdf", "Someone Else", ["Smith & Sons"])
-    assert trial_write(differs, {})["author"] == ["Smith & Sons", "Someone Else"]     # the file holds both
+    assert trial_write(differs, {})["after"]["author"] == ["Smith & Sons", "Someone Else"]     # the file holds both
+    council = structured_pdf(tmp_path / "council.pdf", "Research & Development Council", [])
+    assert trial_write(council, {})["after"]["author"] == ["Research & Development Council"]     # as stored
 
 
 def test_a_trial_write_raises_on_a_damaged_xmp_packet_and_closes_the_file(tmp_path):

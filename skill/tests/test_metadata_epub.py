@@ -359,12 +359,14 @@ def test_an_epub_trial_write_reports_current_values_and_leaves_the_file_alone(tm
     book = make_epub(tmp_path)
     before = book.read_bytes()
     entry = {"title": "New", "author": "Ann Lee", "publisher": "Pub", "date": "2016", "isbn": "9783945749401"}
-    assert trial_write(book, entry) == {"title": "Old Title", "author": ["Old Author"], "publisher": "",
-                                        "subject": "", "keywords": "", "isbn": [], "date": ""}
+    empty = dict.fromkeys(("title", "subtitle", "author", "publisher", "subject", "keywords", "date", "isbn"), [])
+    old = {**empty, "title": ["Old Title"], "author": ["Old Author"]}
+    new = {**empty, "title": ["New"], "author": ["Ann Lee"], "publisher": ["Pub"], "date": ["2016"],
+           "isbn": ["9783945749401"]}
+    assert trial_write(book, entry) == {"before": old, "after": new}
     assert book.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [book.name]
     write_epub_meta(book, entry)
-    assert trial_write(book, {}) == {"title": "New", "author": ["Ann Lee"], "publisher": "Pub", "subject": "",
-                                     "keywords": "", "isbn": ["9783945749401"], "date": "2016"}
+    assert trial_write(book, {}) == {"before": new, "after": new}
 
 
 def test_an_epub_trial_write_raises_what_the_writer_raises_and_closes_the_file(tmp_path):

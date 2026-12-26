@@ -10,9 +10,12 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from comic_info import comic_archives
-from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
-from metadata import METADATA_FIELDS, keyword_changes, proposed_keywords, read_pdf_stores, trial_write
+from comic_info import comic_archives, planned_tags
+from common import COMIC_FORMATS, announce, isbn13, load_json, save_json, sha256_file
+from metadata import (
+    METADATA_FIELDS, keyword_changes, keyword_tokens, normalized, proposed_keywords, read_pdf_stores, split_creators,
+    trial_write,
+)
 from preflight import library_path, checked_target, check_collisions, control_field, name_too_long, path_too_long
 from archive_metadata import capture_mtime
 from publish import stage_paths
@@ -65,30 +68,58 @@ def visual_evidence(directory, entries):
 
 
 def effects(row, current):
-    """What the cleaned copy gets from the row, what it keeps from the file, and which values are written nowhere.
+    """What the cleaned copy gets from the row, what else it holds, and which values are written nowhere.
 
-    current holds the values in the file now, or None when they are not known."""
-    def shown(values):
-        return {field: "; ".join(part for part in value if part.strip()) if isinstance(value, list) else value
-                for field in METADATA_FIELDS if (value := values.get(field))}
-
-    proposed = shown(row)
-    held = {field: value for field, value in shown(current or {}).items() if value.strip()}
+    current is the result of trial_write, the ComicInfo tags of a comic archive, or None when nothing was read."""
+    ext, clean = Path(row["src"]).suffix.lower(), row["action"] == "clean"
+    proposed = {field: value for field in METADATA_FIELDS
+                if (value := "; ".join(row.get(field) or []) if field == "issn" else row.get(field) or "").strip()}
     if "title" not in proposed and row.get("main_title"):       # an EPUB row may state only the title's parts
         proposed["title"] = ": ".join(part for part in (row["main_title"], row.get("subtitle")) if part)
-    fields = WRITTEN_FIELDS[Path(row["src"]).suffix.lower()] if row["action"] == "clean" else set()
+    fields = WRITTEN_FIELDS[ext] if clean else set()
     written = {field: value for field, value in proposed.items() if field in fields}
-    kept = {field: value for field, value in held.items() if field in fields and field not in written}
-    mode = row.get("keyword_mode")
-    if mode == "merge" and "keywords" in fields and held.get("keywords"):
-        kept["keywords"] = held["keywords"]                     # new tags are added to the ones in the file
-    if row.get("remove"):
-        kept.pop("author", None)
-        written["author"] = "(removed)"
-    if mode == "replace" and kept.pop("keywords", None):        # replacing with a blank value erases the tags
-        written["keywords"] = "(removed)"
+    kept = {}
+    if clean and ext in COMIC_FORMATS:
+        written = planned_tags(row)                             # by tag, as the archive stores them
+        kept = {name: value for name, value in (current or {}).items() if name not in written and value.strip()}
+    elif clean:
+        if "isbn" in written:
+            written["isbn"] = isbn13(written["isbn"])
+        if current:
+            _compare(row, current["before"], current["after"], written, kept)
     return {"written": written, "kept": kept,
             "not_written": {field: value for field, value in proposed.items() if field not in fields}}
+
+
+def _compare(row, before, after, written, kept):
+    """Fill kept, and correct written, from the values a PDF or EPUB holds before and after the edit."""
+    if after.get("subtitle") and normalized(written.get("title")) == normalized(
+            f"{after['title'][0]}: {after['subtitle'][0]}"):
+        written.update(title=after["title"][0], subtitle=after["subtitle"][0])
+    stated = {field: [value] for field, value in written.items()}
+    if "author" in written:
+        stated["author"] += row.get("authors") or split_creators(written["author"])
+    markers = {f"ISSN {number.upper()}" for number in row.get("issn") or []}    # shown as issn, not as a tag
+    for field in after:
+        old, new, key = before[field], after[field], normalized
+        if field == "keywords":
+            old, new = ([tag for tag in tags if tag not in markers] for tags in (old, new))
+            stated[field] = keyword_tokens(written.pop(field, ""))
+
+            def key(tag):                                       # merging treats tags that differ in case as one
+                return normalized(tag).casefold()
+        mine = {key(value) for value in stated.get(field, ())}
+        if field == "keywords" and (tags := [tag for tag in new if key(tag) in mine]):
+            written[field] = "; ".join(tags)
+        if rest := [value for value in new if key(value) not in mine]:
+            kept[field] = "; ".join(rest)
+        if old and not new:
+            written[field] = "(removed)"
+
+
+def nameless(stated, row):
+    """Whether the manifest states an author, such as " " or ";", that names nobody."""
+    return bool(stated) and not split_creators(row.get("author") or "")
 
 
 def title_check(source, row, kept_authors=()):
@@ -120,7 +151,7 @@ def title_check(source, row, kept_authors=()):
 
 
 def write_check(source, row):
-    """The values a cleaned PDF or EPUB holds now, or None, and why its metadata cannot be written."""
+    """The values of a cleaned PDF or EPUB before and after the write, or None, and why it cannot be written."""
     src = row["src"]
     if field := control_field(row):
         return None, [f"{src}: {field} holds a control character"]
@@ -153,6 +184,8 @@ def preview(directory, config, manifest):
     if output.is_dir() and any(output.iterdir()):
         conflicts.append("Output directory is not empty. Use a new directory or resume its existing run.")
     done = Path(config["done"]) if config["done"] else None
+    # prepare turns an EPUB author without a name into a blank one, so read what the manifest states.
+    stated_authors = {library_path(source, raw["src"]): raw.get("author") for raw in manifest}
     counts = Counter(row["action"] for row in entries)
     budgets = {}
     archive_paths = []
@@ -161,15 +194,19 @@ def preview(directory, config, manifest):
     for row in entries:
         src = row["src"]
         item = inventory[src]
-        check = current = None        # current: what a cleaned PDF or EPUB holds before the write
+        check = current = None        # current: what a cleaned PDF or EPUB holds before and after the write
         if config["schema_version"] == 2:
             write_problems = []
             if row["action"] == "clean":
                 current, write_problems = write_check(source, row)
             # An author the row leaves blank stays in the file, so it is checked too.
-            kept_authors = [] if current is None or row.get("author") or row.get("remove") else current["author"]
-            check, problems = title_check(source, row, [name for name in kept_authors if name.strip()])
+            kept_authors = [] if current is None or row.get("author") else current["after"]["author"]
+            check, problems = title_check(source, row, [name for value in kept_authors
+                                                        for name in split_creators(value)])
             conflicts.extend(problems + write_problems)
+            if row["action"] == "clean" and nameless(stated_authors.get(library_path(source, src)), row):
+                conflicts.append(f'{src}: author holds no name. Leave it empty, '
+                                 'or use "remove": ["author"] for a PDF.')
             if check is not None:
                 title_checks.append(check)
         if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
@@ -223,8 +260,7 @@ def preview(directory, config, manifest):
         candidates = sorted({e["value"] for e in row.get("evidence") or []
                              if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
         if src.lower().endswith(tuple(COMIC_FORMATS)):
-            tags = item.get("comic_info") or {}
-            current = {"author": tags.get("Writer"), "publisher": tags.get("Publisher")}
+            current = item.get("comic_info")
         diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
                             "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
