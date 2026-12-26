@@ -1,4 +1,5 @@
 import json
+import shutil
 import time
 import zipfile
 
@@ -12,9 +13,10 @@ import preflight
 import preview
 import publish
 import render_pages
-from metadata import _sibling_temp
-from preview import html_preview
-from run_state import plan_digest
+import verify
+from metadata import _sibling_temp, read_pdf_stores
+from preview import effects, html_preview
+from run_state import plan_digest, prepare
 from test_metadata_epub import CONTAINER, make_epub
 from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
@@ -938,3 +940,214 @@ def test_an_approved_plan_is_not_held_to_the_path_limit(tmp_path, monkeypatch):
     assert previewed(run, expect=1)[0]["conflicts"] == [PATH_CONFLICT]
     call(apply, run.man)
     assert run.recover("resume")[0] == 0 and run.dst.is_file()
+
+
+def test_effects_say_what_happens_to_each_value():
+    row = {"src": "a.pdf", "action": "clean", "title": "T", "author": "", "date": "2016-03"}
+    assert effects(row, {"title": "Old", "author": ["designer7"], "publisher": ""}) == {
+        "written": {"title": "T"}, "kept": {"author": "designer7"}, "not_written": {"date": "2016-03"}}
+    assert effects(dict(row, action="review"), None) == {
+        "written": {}, "kept": {}, "not_written": {"title": "T", "date": "2016-03"}}
+    assert effects(dict(row, remove=["author"]), {"author": ["designer7"]})["written"] == {
+        "title": "T", "author": "(removed)"}
+
+
+@pytest.mark.parametrize("src, not_written", [
+    ("a.pdf", {"date"}), ("a.epub", {"keywords", "issn"}), ("a.mobi", {"issn"}), ("a.azw3", {"issn"}),
+    ("a.cbz", {"date", "subject", "keywords", "isbn", "issn"}),
+    ("a.CBR", {"date", "subject", "keywords", "isbn", "issn"})])
+def test_effects_know_the_fields_of_each_format(src, not_written):
+    values = {"title": "T", "author": "A; B", "publisher": "P", "date": "2016", "subject": "S", "keywords": "k",
+              "isbn": "9780486248981", "issn": ["0317-8471", "0737-8939"]}
+    shown = dict(values, issn="0317-8471; 0737-8939")
+    result = effects({"src": src, "action": "clean", **values}, None)
+    assert result == {"written": {key: value for key, value in shown.items() if key not in not_written},
+                      "kept": {}, "not_written": {key: shown[key] for key in not_written}}
+
+
+def test_effects_follow_the_writer_for_blank_and_merged_keywords():
+    row, current = {"src": "a.pdf", "action": "clean", "title": "T"}, {"keywords": "old"}
+    # merge keeps the tags of the file beside new ones; replace with a blank value erases them.
+    assert effects(dict(row, keyword_mode="merge", keywords="new"), current) == {
+        "written": {"title": "T", "keywords": "new"}, "kept": {"keywords": "old"}, "not_written": {}}
+    assert effects(dict(row, keyword_mode="replace", keywords="new"), current)["kept"] == {}
+    assert effects(dict(row, keyword_mode="replace", keywords=""), current) == {
+        "written": {"title": "T", "keywords": "(removed)"}, "kept": {}, "not_written": {}}
+    assert effects(dict(row, keyword_mode="replace"), {"keywords": ""})["written"] == {"title": "T"}
+
+
+def test_effects_leave_out_a_value_that_is_blank_in_the_file():
+    row = {"src": "a.epub", "action": "clean", "title": "T"}
+    assert effects(row, {"author": ["", "Ann Lee", " "], "publisher": " "})["kept"] == {"author": "Ann Lee"}
+    assert effects(row, {"author": [""]})["kept"] == {}
+
+
+def test_effects_read_the_epub_title_from_its_parts():
+    row = {"src": "a.epub", "action": "clean", "main_title": "Dune", "subtitle": "Part One"}
+    assert effects(row, {"title": "Old"}) == {
+        "written": {"title": "Dune: Part One"}, "kept": {}, "not_written": {}}
+
+
+def removing(run):
+    """Clear the author of the row and take it out of the file."""
+    row = read(run.man)[0]
+    row.pop("authors", None)
+    row.update(author="", dst="Books/Dune.pdf", remove=["author"])
+    run.man.write_text(json.dumps([row]), encoding="utf-8")
+    run.dst = run.base / "Output" / "Books" / "Dune.pdf"
+
+
+def test_a_cleared_author_that_stays_in_the_file_is_checked(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune")           # embedded author: Some Author
+    edit(run, author="", authors=[], dst="Books/Dune.pdf")
+    record, _ = previewed(run, expect=1)
+    assert any("author Some Author kept from the file" in c for c in record["conflicts"])
+    removing(run)
+    run.publish()
+    info, xmp, _ = read_pdf_stores(run.dst)
+    assert info["author"] == "" and xmp["author"] == []
+    assert read(run.rep)[0]["field_status"]["author"] == "confirmed"
+
+
+@pytest.mark.parametrize("kind", ["book", "magazine", "comic"])
+def test_a_kept_author_is_a_field_of_every_kind(kind):
+    row = {"src": "a.pdf", "dst": "Books/Dune.pdf", "action": "clean", "title": "Dune", "author": "", "type": kind}
+    quoted = [(1, "Dune\n\u201cA triumph\u201d \u2014 Ann Lee")]
+    fields = [f for f in check_row(row, quoted, [], ["Ann Lee", "designer7"])["fields"]
+              if f["field"] == "kept_author"]
+    assert [(f["value"], f["status"]) for f in fields] == [("Ann Lee", "uncertain"), ("designer7", "not_found")]
+    assert unproven({"fields": fields}) == [
+        "author Ann Lee kept from the file (printed only as the source of a quotation)",
+        "author designer7 kept from the file"]
+    assert not any(f["field"] == "kept_author" for f in check_row(row, quoted, [])["fields"])
+
+
+def test_a_printed_kept_author_or_no_author_anywhere_is_no_conflict(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune\nSome Author")
+    edit(run, author="", authors=[], dst="Books/Dune.pdf")
+    record, _ = previewed(run)
+    assert record["rows"][0]["effects"]["kept"] == {"author": "Some Author"}
+    bare = Run(tmp_path, "bare", title="Dune", body="Dune", render=False)
+    with pymupdf.open(bare.src) as doc:
+        doc.set_metadata({"title": "Dune", "author": ""})
+        data = doc.tobytes()
+    bare.src.write_bytes(data)
+    for folder in (bare.run, bare.base / "Output", bare.base / "Done"):
+        shutil.rmtree(folder, ignore_errors=True)
+    call(inventory, bare.src.parent, "--run-dir", bare.run, "--output-root", bare.base / "Output",
+         "--archive-mode", "retain")
+    call(render_pages, "--inventory", bare.inv, "--source", bare.src.parent, "-o", bare.run / "pages")
+    call(build_manifest, bare.inv, "-o", bare.man)
+    edit(bare, action="clean", dst="Books/Dune.pdf")          # the draft sends it to review
+    record, _ = previewed(bare)
+    assert record["rows"][0]["effects"]["kept"] == {}
+    assert not any(f["field"] == "kept_author" for f in record["payload"]["title_checks"][0]["fields"])
+
+
+def test_a_kept_epub_author_is_checked(tmp_path):
+    source, run = tmp_path / "src", tmp_path / "run"
+    source.mkdir()
+    make_epub(source)
+    call(inventory, source, "--run-dir", run, "--output-root", tmp_path / "out", "--archive-mode", "retain")
+    call(build_manifest, run / "inventory.json", "-o", run / "manifest.json")
+    row = read(run / "manifest.json")[0]
+    row.update(author="", authors=[])
+    (run / "manifest.json").write_text(json.dumps([row]), encoding="utf-8")
+    call(preview, "--run-dir", run, expect=1)
+    record = read(run / "preview.json")
+    assert any("author Old Author kept from the file" in conflict for conflict in record["conflicts"])
+    assert record["rows"][0]["effects"]["kept"]["author"] == "Old Author"
+
+
+def test_a_plan_that_removes_the_author_applies_resumes_and_binds_the_removal(tmp_path):
+    run = Run(tmp_path, "r", "retain", title="Dune", body="Dune")
+    removing(run)
+    run.approve()
+    approved = run.man.read_bytes()
+    row = json.loads(approved)[0]
+    del row["remove"]
+    run.man.write_text(json.dumps([row]), encoding="utf-8")       # dropped after approval
+    assert "plan changed" in call(apply, run.man, expect=None)[1]
+    run.man.write_bytes(approved)
+    call(apply, run.man)
+    call(verify, run.man)
+    assert run.recover("resume")[0] == 0 and read_pdf_stores(run.dst)[0]["author"] == ""
+
+
+def test_a_removal_added_after_approval_is_refused(tmp_path):
+    run = Run(tmp_path, "r", "retain", title="Dune", body="Dune")
+    edit(run, author="", authors=[], dst="Books/Dune.pdf", title_reason="fixture")
+    run.approve()
+    edit(run, remove=["author"])
+    assert "plan changed" in call(apply, run.man, expect=None)[1]
+
+
+@pytest.mark.parametrize("changes", [
+    {"src": "a.epub"}, {"action": "copy_only"}, {"action": "review"}, {"author": "Ann Lee"},
+    {"authors": ["Ann Lee"], "author": "Ann Lee"}, {"remove": []}, {"remove": "author"}, {"remove": None},
+    {"remove": ["title"]}, {"remove": ["author", "title"]}])
+def test_remove_is_refused_with_the_file_name(tmp_path, changes):
+    row = {"src": "a.pdf", "dst": "Books/A.pdf", "action": "clean", "title": "T", "author": "",
+           "remove": ["author"], **changes}
+    row["dst"] = ("_REVIEW/A" if row["action"] == "review" else "Books/A") + row["src"][1:]
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / row["src"]).write_bytes(b"x")
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "inventory.json").write_text(json.dumps([{"path": row["src"], "sha256": "0" * 64}]), encoding="utf-8")
+    config = {"schema_version": 2, "source": str(source), "output": str(tmp_path / "out"), "done": None}
+    with pytest.raises(ValueError, match=rf"^{row['src']}: remove "):
+        prepare(run, config, [row])
+
+
+def test_the_preview_page_shows_what_is_kept_and_not_written_escaped(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune", render=False)
+    with pymupdf.open(run.src) as doc:
+        doc.set_metadata({"title": "Dune", "author": "<b>Ann</b>"})
+        data = doc.tobytes()
+    run.src.write_bytes(data)
+    shutil.rmtree(run.run)
+    call(inventory, run.src.parent, "--run-dir", run.run, "--output-root", run.base / "Output",
+         "--archive-mode", "retain")
+    call(render_pages, "--inventory", run.inv, "--source", run.src.parent, "-o", run.run / "pages")
+    call(build_manifest, run.inv, "-o", run.man)
+    edit(run, author="", authors=[], date="2016-03", dst="Books/Dune.pdf", title_reason="fixture")
+    previewed(run)
+    page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    assert "<p>Written:<br>title: Dune</p>" in page
+    assert "<p>Kept from the file:<br>author: &lt;b&gt;Ann&lt;/b&gt;</p>" in page and "<b>Ann" not in page
+    assert "<p>Not written:<br>date: 2016-03</p>" in page
+    edit(run, action="copy_only")
+    previewed(run)
+    page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    assert "<p>Not written, the file is copied unchanged:<br>title: Dune<br>date: 2016-03</p>" in page
+
+
+def page_of(src, action):
+    row = {"src": src, "dst": "", "action": action, "title": "T"}
+    return html_preview({
+        "digest": "d", "counts": {}, "conflicts": [], "space": [],
+        "payload": {"config": {"source": "s", "output": "o", "archive_mode": "retain", "done": None}},
+        "rows": [{**row, "reason": "", "keeper_src": None, "before": {}, "proposed": {}, "isbn_candidates": [],
+                  "accepted_isbn": "", "evidence": [], "original": "s", "effects": effects(row, None)}]})
+
+
+def test_the_preview_page_says_kindle_tags_are_not_read_and_a_held_file_is_not_copied():
+    unread = "Kindle tags are not read before approval"
+    assert unread in page_of("a.azw3", "clean") and unread in page_of("a.MOBI", "clean")
+    assert unread not in page_of("a.azw3", "copy_only") and unread not in page_of("a.pdf", "clean")
+    held = page_of("a.pdf", "hold")
+    assert "<p>Not written:<br>title: T</p>" in held and "copied unchanged" not in held
+
+
+def test_a_comic_shows_the_writer_and_publisher_it_keeps(tmp_path):
+    from test_comic_run import PAGES, ComicRun      # test_comic_run imports this file
+
+    tag = b"<ComicInfo><Writer>Tag Writer</Writer><Publisher>Tag House</Publisher></ComicInfo>"
+    run = ComicRun(tmp_path, "r", entries=[*PAGES, ("ComicInfo.xml", tag)])
+    run.propose(author="", authors=[], publisher="Image Comics")
+    record, _ = previewed(run)                                # shown only: the writer is not checked
+    assert record["rows"][0]["effects"] == {
+        "written": {"title": "Saga - Issue 012 (2016)", "publisher": "Image Comics"},
+        "kept": {"author": "Tag Writer"}, "not_written": {}}

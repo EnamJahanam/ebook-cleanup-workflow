@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from comic_info import comic_archives
 from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
-from metadata import keyword_changes, proposed_keywords, read_pdf_stores, trial_write
+from metadata import METADATA_FIELDS, keyword_changes, proposed_keywords, read_pdf_stores, trial_write
 from preflight import library_path, checked_target, check_collisions, control_field, name_too_long, path_too_long
 from archive_metadata import capture_mtime
 from publish import stage_paths
@@ -20,6 +20,15 @@ from render_pages import render_record_path, source_key, validate_descriptors
 from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
 from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
 from title_check import check_row, epub_pages_text, is_checked, pdf_pages_text, readings, unproven
+
+
+# The fields each format's writer puts in a cleaned copy. Any other value in a row is only a note.
+WRITTEN_FIELDS = {
+    ".pdf": {"title", "author", "publisher", "subject", "keywords", "isbn", "issn"},
+    ".epub": {"title", "author", "publisher", "subject", "date", "isbn"},
+    **dict.fromkeys((".mobi", ".azw3"), {"title", "author", "publisher", "subject", "keywords", "date", "isbn"}),
+    **dict.fromkeys(COMIC_FORMATS, {"title", "author", "publisher"}),
+}
 
 
 def visual_evidence(directory, entries):
@@ -55,7 +64,34 @@ def visual_evidence(directory, entries):
     return records
 
 
-def title_check(source, row):
+def effects(row, current):
+    """What the cleaned copy gets from the row, what it keeps from the file, and which values are written nowhere.
+
+    current holds the values in the file now, or None when they are not known."""
+    def shown(values):
+        return {field: "; ".join(part for part in value if part.strip()) if isinstance(value, list) else value
+                for field in METADATA_FIELDS if (value := values.get(field))}
+
+    proposed = shown(row)
+    held = {field: value for field, value in shown(current or {}).items() if value.strip()}
+    if "title" not in proposed and row.get("main_title"):       # an EPUB row may state only the title's parts
+        proposed["title"] = ": ".join(part for part in (row["main_title"], row.get("subtitle")) if part)
+    fields = WRITTEN_FIELDS[Path(row["src"]).suffix.lower()] if row["action"] == "clean" else set()
+    written = {field: value for field, value in proposed.items() if field in fields}
+    kept = {field: value for field, value in held.items() if field in fields and field not in written}
+    mode = row.get("keyword_mode")
+    if mode == "merge" and "keywords" in fields and held.get("keywords"):
+        kept["keywords"] = held["keywords"]                     # new tags are added to the ones in the file
+    if row.get("remove"):
+        kept.pop("author", None)
+        written["author"] = "(removed)"
+    if mode == "replace" and kept.pop("keywords", None):        # replacing with a blank value erases the tags
+        written["keywords"] = "(removed)"
+    return {"written": written, "kept": kept,
+            "not_written": {field: value for field, value in proposed.items() if field not in fields}}
+
+
+def title_check(source, row, kept_authors=()):
     """The title check of one row and its conflicts. No exception escapes, so one bad file is one conflict."""
     src = row["src"]
     if not is_checked(row):
@@ -74,7 +110,7 @@ def title_check(source, row):
             path = library_path(source, src)
             book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
                          else epub_pages_text(path, row.get("epub_rootfile")))
-        check = check_row(row, book_text, read_text)
+        check = check_row(row, book_text, read_text, kept_authors)
         missing = unproven(check)
     except Exception as exc:
         return None, [unreadable.format(src, exc)]
@@ -127,13 +163,15 @@ def preview(directory, config, manifest):
         item = inventory[src]
         check = current = None        # current: what a cleaned PDF or EPUB holds before the write
         if config["schema_version"] == 2:
-            check, problems = title_check(source, row)
-            conflicts.extend(problems)
+            write_problems = []
+            if row["action"] == "clean":
+                current, write_problems = write_check(source, row)
+            # An author the row leaves blank stays in the file, so it is checked too.
+            kept_authors = [] if current is None or row.get("author") or row.get("remove") else current["author"]
+            check, problems = title_check(source, row, [name for name in kept_authors if name.strip()])
+            conflicts.extend(problems + write_problems)
             if check is not None:
                 title_checks.append(check)
-            if row["action"] == "clean":
-                current, problems = write_check(source, row)
-                conflicts.extend(problems)
         if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
             conflicts.append(f"Source changed: {src}")
         archive = row["action"] == "clean" and config["archive_mode"] == "archive"
@@ -184,12 +222,16 @@ def preview(directory, config, manifest):
                 conflicts.append(f"Cannot preview PDF keywords for {src}: {exc}")
         candidates = sorted({e["value"] for e in row.get("evidence") or []
                              if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
+        if src.lower().endswith(tuple(COMIC_FORMATS)):
+            tags = item.get("comic_info") or {}
+            current = {"author": tags.get("Writer"), "publisher": tags.get("Publisher")}
         diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
                             "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
                             "before": (item.get("comic_info", {}) if src.lower().endswith(tuple(COMIC_FORMATS))
                                        else item.get("epub_meta") or item.get("meta", {})),
-                            "proposed": proposed, "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
+                            "proposed": proposed, "effects": effects(row, current),
+                            "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
                             "evidence": row.get("evidence", {}),
                             "original": str(done / src) if archive else str(source / src),
                             "source_sha256": row["source_sha256"]})
@@ -241,6 +283,25 @@ def html_preview(record, run_dir=None):
             lines.append(f"<li>{escape(line)}</li>")
         return f'<ul>{"".join(lines)}</ul>' if lines else ""
 
+    def effect_lines(row):
+        # A preview.json from before the effects were recorded has none.
+        groups = row.get("effects")
+        if groups is None:
+            return ""
+        copied = row["action"] not in ("clean", "hold")
+        lines = []
+        for group, label in (("written", "Written:"), ("kept", "Kept from the file:"),
+                             ("not_written", "Not written, the file is copied unchanged:" if copied
+                              else "Not written:")):
+            values = "".join(f"<br>{escape(field)}: {escape(value)}"
+                             for field, value in (groups.get(group) or {}).items())
+            if values:
+                lines.append(f"<p>{label}{values}</p>")
+        if row["action"] == "clean" and row["src"].lower().endswith((".mobi", ".azw3")):
+            lines.append("<p>Kindle tags are not read before approval. "
+                         "A field with no proposed value stays as it is in the file.</p>")
+        return "".join(lines)
+
     html_rows = []
     rendered = {r["src"]: r["pages"] for r in record["payload"].get("visual_evidence", [])}
     comics = {c.get("src"): c for c in record["payload"].get("comic_archives", [])}
@@ -279,7 +340,8 @@ def html_preview(record, run_dir=None):
             f'<td>{escape(row["action"])}{kind}<br>{escape(row["reason"])}'
             f'<br>{escape(row["keeper_src"] or "")}</td><td>{escape(row["dst"])}</td>'
             f'<td><pre>{details(row["before"])}</pre></td>'
-            f'<td><pre>{details(row["proposed"])}</pre>{check_lines(row.get("title_check"))}{reason}</td>'
+            f'<td><pre>{details(row["proposed"])}</pre>{effect_lines(row)}'
+            f'{check_lines(row.get("title_check"))}{reason}</td>'
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])

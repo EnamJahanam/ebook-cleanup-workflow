@@ -132,7 +132,10 @@ def _verify_pdf(src, dst, entry, result):
     expected_xmp = _expected_keywords(old_xmp["keywords"], entry)
     for field in ("title", "author", "subject", "keywords"):
         request = entry.get(field)
-        if field == "author" and entry.get("authors"):
+        if field == "author" and entry.get("remove"):
+            request = True                      # an approved removal: nothing may be left in either store
+            match, xmp_match = info[field] == "", xmp[field] == []
+        elif field == "author" and entry.get("authors"):
             # Independent readback: the XMP array against the approved array, Info against its string.
             request = checked_authors(entry)
             match = normalized(info[field]) == normalized(entry.get("author") or "; ".join(request))

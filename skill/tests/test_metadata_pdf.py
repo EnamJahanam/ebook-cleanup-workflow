@@ -370,3 +370,21 @@ def test_a_trial_write_closes_the_file_when_the_edit_itself_fails(tmp_path):
         trial_write(path, {"author": "Ann Lee", "authors": ["Someone Else"]})
     assert path.read_bytes() == before
     path.rename(tmp_path / "moved.pdf")
+
+
+def test_an_approved_removal_empties_both_stores_and_a_leftover_fails(tmp_path):
+    from verify import verify_file
+
+    source = structured_pdf(tmp_path / "in.pdf", "Smith; Lee", ["Smith", "Lee"])
+    row = {"src": "in.pdf", "dst": "out.pdf", "action": "clean", "author": "", "remove": ["author"]}
+    out = tmp_path / "out.pdf"
+    for info, creators in (("Smith", []), ("", ["Smith"])):
+        structured_pdf(out, info, creators)
+        result = verify_file(source, out, row)
+        assert not result["ok"] and result["field_status"]["author"] == "failed"
+    out.write_bytes(source.read_bytes())
+    for _ in range(2):                                        # a file with no author left is no error
+        write_pdf_meta(out, row)
+        result = verify_file(source, out, row)
+        assert result["ok"], result["problems"]
+        assert result["field_status"]["author"] == "confirmed" and result["observed_after"]["author"] == []

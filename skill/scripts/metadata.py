@@ -300,6 +300,10 @@ def _edit_pdf(pdf, entry: dict) -> None:
                     # The approved list goes to XMP as is; only legacy rows fall back to a split.
                     value = checked_authors(entry) if entry.get("authors") else split_creators(value)
                 xmp[XMP_FIELDS[field]] = [value] if field == "publisher" else value
+        if "author" in (entry.get("remove") or []):
+            if "/Author" in pdf.docinfo:
+                del pdf.docinfo["/Author"]
+            xmp.pop("dc:creator", None)
         if entry.get("keywords") or entry.get("issn") or "keyword_mode" in entry:
             pdf.docinfo["/Keywords"] = proposed_keywords(str(pdf.docinfo.get("/Keywords", "")), entry)
             xmp["pdf:Keywords"] = proposed_keywords(str(xmp.get("pdf:Keywords", "")), entry)

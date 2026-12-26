@@ -705,18 +705,23 @@ def is_checked(row: dict) -> bool:
             and str(row.get("src", "")).lower().endswith((".pdf", ".epub", *COMIC_FORMATS)))
 
 
-def check_row(row: dict, book_text: list[Page], read_text: list[Page]) -> dict | None:
-    """The title check for one clean or copy_only PDF, EPUB or comic archive row, or None for any other row."""
+def check_row(row: dict, book_text: list[Page], read_text: list[Page], kept_authors=()) -> dict | None:
+    """The title check for one clean or copy_only PDF, EPUB or comic archive row, or None for any other row.
+
+    kept_authors are names the row leaves in the file. They are checked like proposed ones."""
     if not is_checked(row):
         return None
     kind = row.get("type") if isinstance(row.get("type"), str) and row.get("type") in CHECKS else "book"
-    return {"src": row["src"], "kind": kind,
-            "fields": CHECKS.get(kind, check_book)(row, book_text, read_text)}
+    fields = CHECKS.get(kind, check_book)(row, book_text, read_text)
+    fields.extend(_field("kept_author", name, locate(find_author, name, book_text, read_text))
+                  for name in kept_authors)
+    return {"src": row["src"], "kind": kind, "fields": fields}
 
 
 def unproven(check: dict) -> list[str]:
     """A label for each field that is not found or uncertain, or a file name that differs, with its note."""
-    return [(f"author {field['value']}" if field["field"] == "author" else field["field"])
+    labels = {"author": "author {}", "kept_author": "author {} kept from the file"}
+    return [labels.get(field["field"], field["field"]).replace("{}", field["value"])
             + (f" ({field['note']})" if field.get("note") else "")
             for field in check["fields"] if field["status"] in ("not_found", "uncertain", "differs")]
 

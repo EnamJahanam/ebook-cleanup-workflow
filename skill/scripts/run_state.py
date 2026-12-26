@@ -95,7 +95,10 @@ def prepare(directory, config, manifest, *, require_sources=True, check_writable
         row["source_sha256"] = observed
         if config["schema_version"] >= 2:
             from proposal import prepare_row
-            prepare_row(row, items[row["src"]], historical=historical)
+            try:
+                prepare_row(row, items[row["src"]], historical=historical)
+            except ValueError as exc:
+                raise ValueError(f"{row['src']}: {exc}") from exc
         if row["action"] == "clean" and Path(row["src"]).suffix.lower() in {".mobi", ".azw3"}:
             if config.get("ebook_meta") is None:
                 row.update(action="copy_only", reason="Calibre unavailable at inventory")
