@@ -558,6 +558,8 @@ def test_a_day_after_an_issue_number_is_a_day():
     ("ISSUE 25\nON SALE NOW", 25, 26, "not_found"), ("ISSUE 25\nON SALE\nNOW", 25, 26, "not_found"),
     ("Issue: 25", 25, 26, "not_found"), ("Issue Number 25", 25, 26, "not_found"),
     ("VOLUME 12, NUMBER 3", 3, 12, "not_found"),
+    ("Vol. 3, No. 4 (Issue 25)", 25, 4, "not_found"), ("No 10 Downing Street\nIssue 25", 25, 10, "not_found"),
+    ("The number 2 magazine\nIssue 25", 25, 2, "not_found"),
     ("Company number 2008885\nIssue 25", 25, 2008885, "not_found"),
     ("BRITAIN'S NUMBER 1 MAGAZINE\nIssue 25", 25, 1, "not_found")])
 def test_the_number_of_this_magazine_issue(page, proven, unproven_number, status):
@@ -599,8 +601,19 @@ def test_an_earlier_number_in_the_other_source_makes_a_number_uncertain():
     assert statuses(check_magazine(row, [(1, "Issue 24")], [(3, "Issue 25")]))["issue_number"] == "book_text"
     same = next(f for f in check_magazine(row, [(1, "Issue 25\nIssue 24")], []) if f["field"] == "issue_number")
     assert same["note"] == "page 1 prints 25 first"
+    weak = [(1, "No 10 Downing Street\nIssue 24"), (3, "Issue 24")]
+    assert statuses(check_magazine(row, [(3, "Issue 24")], weak))["issue_number"] == "book_text"
     saga = {"src": "s.pdf", "title": "Saga - Issue 013", "dst": "Comics/Saga - Issue 013.pdf"}
     assert statuses(check_comic(saga, [(3, "Saga #13")], [(1, "SAGA #12")]))["number"] == "uncertain"
+
+
+@pytest.mark.parametrize("page", ["1", None])
+def test_a_reading_without_a_page_number_is_never_the_earlier_page(page):
+    row = {"src": "m.pdf", "title": "RasPi - Issue 24", "dst": "Magazines/RasPi - Issue 24.pdf"}
+    odd = [(page, "Issue 25"), (2, "RasPi")]
+    assert statuses(check_magazine(row, [(3, "Issue 24")], odd))["issue_number"] == "book_text"
+    odd = [(page, "Issue 24"), (2, "RasPi")]
+    assert statuses(check_magazine(row, [(3, "Issue 23")], odd))["issue_number"] == "ai_reading"
 
 
 def test_a_long_run_of_blank_lines_is_read_quickly():

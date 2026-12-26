@@ -638,9 +638,13 @@ def _date_finder(year: int, month: str | None, day: int | None):
 
 def _issue_numbers(text: str, series: str = "") -> list[tuple[int, ...]]:
     """The labelled issue numbers in the order they are printed, a double issue as one. For a comic, series is
-    given: only `issue N` counts without the series on the page, and a range such as #1-6 is ()."""
+    given: only `issue N` counts without the series on the page, and a range such as #1-6 is (). For a
+    magazine, `issue N` outranks No N and #N: Vol. 3, No. 4 (Issue 25)."""
     named, found = bool(series) and find_run(series, [(0, text)]) is not None, []
-    for match in NUMBER.finditer(text):
+    matches = list(NUMBER.finditer(text))
+    if not series and any(match[1] for match in matches):
+        matches = [match for match in matches if match[1]]
+    for match in matches:
         first, second = int(match[2]), match[3] and int(match[3])
         if series and not (named or match[1]):
             continue
@@ -661,12 +665,13 @@ def _number_finder(numbers, wanted: int, *sources: list[Page]):
     read = cache(lambda text: [number for number in numbers(_this_issue(text)) if number])
 
     def find(_value, pages: list[Page]) -> Hit | None:
-        for page, text in sorted(pages):
+        # A reading may cite a page that is no number: it comes last and is never an earlier page.
+        for page, text in sorted(pages, key=lambda item: item[0] if isinstance(item[0], int) else float("inf")):
             found = read(text)
             if not any(wanted in number for number in found):
                 continue
             before = [(other, read(earlier)[0]) for source in sources for other, earlier in source
-                      if other < page and read(earlier)]
+                      if isinstance(other, int) and isinstance(page, int) and other < page and read(earlier)]
             if before and wanted not in min(before)[1]:
                 return Hit(page, "", f"page {min(before)[0]} prints {min(before)[1][0]}", False)
             if wanted not in found[0]:
