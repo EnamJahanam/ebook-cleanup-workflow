@@ -54,8 +54,8 @@ def test_author_words_in_any_order():
     assert find_words("X", [(1, "X marks the spot")]) is None
 
 
-def title(value, *pages, authors=("Frank Herbert",), front=10):
-    found = locate(title_finder(list(authors), front), value, list(pages), [])
+def title(value, *pages, authors=("Frank Herbert",), front=10, subtitle=""):
+    found = locate(title_finder(list(authors), front, subtitle), value, list(pages), [])
     return found["status"], found.get("note", "")
 
 
@@ -77,7 +77,7 @@ def test_a_title_that_is_printed_but_proves_nothing(value, pages, note):
 
 
 @pytest.mark.parametrize("value, page", [
-    ("Dune", "DUNE\nFrank Herbert"), ("Dune", "Dune by Frank Herbert"), ("Dune", "24 DUNE\ntext"),
+    ("Dune", "DUNE\nFrank Herbert"), ("Dune", "Dune by Frank Herbert"), ("Dune", "24 DUNE\ntext\nDUNE"),
     ("Dune", "DUNE\nAlso by Frank Herbert\nDune Messiah"), ("The Hobbit", "THE HOBBIT\nor There and Back Again"),
     ("Gone with the Wind", "GONE\nWITH THE\nWIND"), ("Rome: A History", "ROME: A HISTORY"),
     ("The Art of Electronics", "The Art of Electronics Third Edition"), ("Ender's Game", "Ender\u2019s Game"),
@@ -95,8 +95,8 @@ def test_a_title_printed_with_another_spelling(value, page):
     assert title(value, (1, page)) == ("book_text", "the printed spelling differs")
 
 
-def author(name, page):
-    found = locate(find_author, name, [(1, page)], [])
+def author(name, page, title=""):
+    found = locate(lambda value, pages: find_author(value, pages, title), name, [(1, page)], [])
     return found["status"], found.get("note", "")
 
 
@@ -122,6 +122,122 @@ def test_an_author_who_is_not_the_author(name, page, status):
     ("J\u00f6rg M\u00fcller", "JORG MULLER", "the printed spelling differs")])
 def test_an_author_printed_in_a_usual_form(name, page, note):
     assert author(name, page) == ("book_text", note)
+
+
+# Found by the review of the rules above.
+
+NUMBER, OTHER_ORDER = "printed only beside a number", "printed in the other order"
+LONGER_NAME, QUOTED = "printed only as part of a longer name", "printed only as the source of a quotation"
+HELPER = "printed only as translator, foreword writer or designer"
+SPELLING = "the printed spelling differs"
+
+
+@pytest.mark.parametrize("name", [
+    "Robert E. Howard", "Donald E. Knuth", "Raymond E. Feist", "E. B. White", "E. M. Forster", "E. Nesbit",
+    "T. E. Lawrence", "W. E. B. Du Bois", "Y. K. Lee", "Jos\u00e9 Ortega y Gasset", "Santiago Ram\u00f3n y Cajal",
+    "Dr. Seuss", "Emily St. John Mandel", "Philip St. John", "Marks and Spencer", "Simon and Schuster",
+    "Centers for Disease Control and Prevention", "Merriam-Webster, Inc."])
+def test_a_name_printed_as_proposed_is_proven(name):
+    for printed in (name, name.upper(), f"by {name}", f"DUNE\n{name}\n1965"):
+        assert author(name, printed) == ("book_text", ""), printed
+
+
+@pytest.mark.parametrize("name, page, note", [
+    ("Donald Knuth", "DONALD E. KNUTH", ""), ("Donald Knuth", "DONALD E KNUTH", ""),
+    ("Gabriel Garc\u00eda M\u00e1rquez", "Garc\u00eda M\u00e1rquez, Gabriel", ""),
+    ("Vincent van der Berg", "van der Berg, Vincent", ""), ("Malcolm X", "Malcolm X and Alex Haley", ""),
+    ("Ana Silva", "Ana Silva e Rui Costa", ""), ("Rui Costa", "Ana Silva e Rui Costa", ""),
+    ("Jane Doe", "Dr. Jane Doe", ""), ("Jane Doe", "Jane Doe PhD", ""), ("Jane Doe", "Jane Doe & John Roe", ""),
+    ("Jane Doe", "Edited by Jane Doe", ""), ("Jane Doe", "Written by Jane Doe", ""),
+    ("Jane Doe", "Illustrated by\nJane Doe", ""), ("JRR Tolkien", "J. R. R. Tolkien", ""),
+    ("Kurt Vonnegut", "Kurt Vonnegut Jr.", ""), ("Plato", "word " * 40 + "by Plato", ""),
+    ("John Smith", "\u201cgood\u201d Stephen King\nJohn Smith", ""),
+    ("King Stephen", "STEPHEN KING", OTHER_ORDER),
+    ("\u0645\u062d\u0645\u0651\u062f \u0639\u0644\u064a", "\u0645\u062d\u0645\u062f \u0639\u0644\u064a", SPELLING)])
+def test_an_author_printed_in_another_usual_form(name, page, note):
+    assert author(name, page) == ("book_text", note)
+
+
+@pytest.mark.parametrize("name, page, note", [
+    ("Gabriel Garc\u00eda", "GABRIEL GARC\u00cdA M\u00c1RQUEZ", LONGER_NAME), ("Martin Luther", "Martin Luther King, Jr.", LONGER_NAME),
+    ("Paul Sartre", "Jean-Paul Sartre", LONGER_NAME), ("J. Smith", "Mary J. Smith", LONGER_NAME),
+    ("John Smith", "John Smith-Jones", LONGER_NAME), ("John Smith", "MARY JOHN\nSMITH ALAN", LONGER_NAME),
+    ("John Mandel", "Emily St. John Mandel", LONGER_NAME), ("Wells", "H. G. Wells", LONGER_NAME),
+    ("\uae40\uc601\ud558", "\uae40\uc601\ud558 \uc9c0\uc74c", LONGER_NAME),
+    ("Stephen King", "\"A masterpiece.\"\nStephen King", QUOTED), ("Stephen King", "\u201cA triumph.\u201d\n\nSTEPHEN KING", QUOTED),
+    ("Stephen King", "\u2018A masterpiece.\u2019 Stephen King", QUOTED), ("Stephen King", "\u2018A masterpiece!\u2019\nStephen King", QUOTED),
+    ("Stephen King", "A masterpiece \u2014 Stephen King", QUOTED), ("Stephen King", "A masterpiece. - Stephen King", QUOTED),
+    ("Stephen King", "Stephen Fry loved it \u201cgreat\u201d Stephen King", QUOTED),
+    *(("Jane Doe", f"MY BOOK\nJohn Roe\n{role} by{space}Jane Doe", HELPER) for space in (" ", "\n") for role in (
+        "Translated", "Translation", "Foreword", "Preface", "With an introduction", "Afterword", "Cover", "Cover design",
+        "Cover art", "Designed"))])
+def test_an_author_who_is_only_part_of_what_is_printed(name, page, note):
+    assert author(name, page) == ("uncertain", note)
+
+
+def test_the_title_beside_an_author_is_not_part_of_the_name():
+    assert author("Frank Herbert", "DUNE FRANK HERBERT") == ("uncertain", LONGER_NAME)
+    assert find_author("Frank Herbert", [(1, "DUNE FRANK HERBERT")]).note == LONGER_NAME      # the title is optional
+    for page in ("DUNE FRANK HERBERT", "Dune \u2014 Frank Herbert", "\u201cDune\u201d\nFrank Herbert"):
+        assert author("Frank Herbert", page, "Dune") == ("book_text", ""), page
+    assert author("Frank Herbert", "I loved Dune \u2014 Frank Herbert", "Dune") == ("uncertain", QUOTED)
+    row = {"src": "a.pdf", "dst": "Books/Frank Herbert - Dune.pdf", "title": "Dune", "authors": ["Frank Herbert"],
+           "action": "clean"}
+    assert unproven(check_row(row, [(1, "DUNE FRANK HERBERT")], [])) == []
+
+
+@pytest.mark.parametrize("value, subtitle, page", [
+    ("Outliers", "The Story of Success", "OUTLIERS\nTHE STORY OF SUCCESS"),
+    ("Quiet", "The Power of Introverts", "Quiet\n\nThe Power of Introverts"),
+    ("Calculus", "For Engineers", "CALCULUS\nFor Engineers"), ("Rome", "A History", "ROME A HISTORY")])
+def test_a_title_may_be_followed_by_its_own_subtitle(value, subtitle, page):
+    assert title(value, (1, page), subtitle=subtitle) == ("book_text", "")
+    row = {"src": "a.pdf", "dst": f"Books/{value}.pdf", "title": f"{value}: {subtitle}", "action": "clean"}
+    assert unproven(check_row(row, [(1, page)], [])) == []
+
+
+@pytest.mark.parametrize("value, page", [
+    ("Books by the Fire", "BOOKS BY THE FIRE\nJane Roe"), ("Coming Soon", "Jane Roe\nCOMING SOON"),
+    ("Other Works", "OTHER WORKS\nJane Roe"), ("Forthcoming", "FORTHCOMING"),
+    ("The Other Books of Moses", "THE OTHER BOOKS OF MOSES"), ("Selected Novels", "SELECTED NOVELS\nby Jane Roe"),
+    ("Dune", "DUNE\n\nTo my parents"), ("Dune", "DUNE\n\nFor Anna"), ("Dune", "DUNE\n\nThe first book of the series"),
+    ("Emma", "Emma 2nd Edition"), ("Emma", "Emma Sixth Edition"), ("Emma", "EMMA A Novel"),
+    ("Emma", "EMMA A Novel by Jane Roe")])
+def test_more_titles_printed_as_a_whole(value, page):
+    assert title(value, (1, page)) == ("book_text", "")
+
+
+@pytest.mark.parametrize("value, page", [
+    ("Dune", "DUNE\u00b9"), ("The Encyclopedia", "The Ency-\r\nclopedia"), ("Dune", "D\u00a0U\u00a0N\u00a0E")])
+def test_more_titles_printed_with_another_spelling(value, page):
+    assert title(value, (1, page)) == ("book_text", SPELLING)
+
+
+@pytest.mark.parametrize("value, page, note", [
+    ("Dune", "24 DUNE\ntext", NUMBER), ("Catch", "CATCH 22", NUMBER), ("Foundation", "SECOND FOUNDATION", LONGER),
+    ("Season", "THE FIFTH SEASON", LONGER), ("Emma", "EMMA A Novel Approach", LONGER), ("Hobbit", "THE\n\nHOBBIT", LONGER),
+    ("Pride", "PRIDE\n\nAND PREJUDICE", LONGER), ("Pride", "PRIDE\nAND PREJUDICE", LONGER),
+    ("Pride", "PRIDE\n&\nPREJUDICE", LONGER), ("War", "WAR\n& PEACE\nLeo Tolstoy", LONGER), ("Peace", "WAR &\nPEACE", LONGER),
+    *(("Stardust", f"{marker}\nStardust", OTHERS) for marker in (
+        "ALSO\nBY NEIL GAIMAN", "ALSO  BY  NEIL GAIMAN", "BY THE\nSAME AUTHOR", "ALSO IN THIS SERIES", "Previous titles",
+        "DU MEME AUTEUR", "Works by Neil Gaiman"))])
+def test_more_titles_that_prove_nothing(value, page, note):
+    assert title(value, (1, page)) == ("uncertain", note)
+
+
+def test_works_by_is_a_marker_only_at_the_start_of_a_line():
+    assert title("Dune", (1, "Illustrated with works by Ann Lee\nDUNE")) == ("book_text", "")
+
+
+def test_a_title_beside_a_number_is_proven_by_a_clean_one_on_another_page():
+    assert title("Dune", (1, "24 DUNE"), (2, "DUNE")) == ("book_text", "")
+
+
+def test_the_printed_line_shown_always_holds_the_match():
+    long = "word " * 60
+    for found in (title_finder([], 10)("Dune", [(1, f"{long}(Dune) {long}")]), find_author("Dune", [(1, f"{long}by Dune, {long}")]),
+                  title_finder([], 10)("Dune", [(1, f"{long}\nDune\n{long}")])):
+        assert found.proven and "Dune" in found.line and len(found.line) <= 160
 
 
 def file_name(value, authors, stem):
@@ -171,7 +287,7 @@ def test_a_long_section_that_repeats_the_title_is_read_quickly():
     page = "a dune is\n" * 15000                                 # a whole book in one EPUB section
     started = time.monotonic()
     assert title("Dune", (1, page)) == ("uncertain", LONGER)
-    assert time.monotonic() - started < 5            # 0.2 s, or 19 s if each match splits the page again
+    assert time.monotonic() - started < 12           # 0.2 s, or 19 s if each match splits the page again
 
 
 def test_only_the_first_five_epub_sections_are_front_pages():

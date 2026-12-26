@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import zipfile
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -55,79 +56,151 @@ class Hit(NamedTuple):
 
 LOOSE = "the printed spelling differs"
 # From a line that announces other books to the end of the page, a title belongs to another book.
-OTHER_BOOKS = re.compile(
-    r"\b(?:also (?:by|available|published|from)|by the same author|other (?:books|titles|works|novels)|"
+# A space here matches any white space, so a marker may run over a line end.
+OTHER_BOOKS = re.compile((
+    r"\b(?:also (?:by|in|available|published|from)|by the same author|other (?:books|titles|works|novels)|"
     r"(?:more|further) (?:books|titles|novels) (?:by|from|in)|(?:books|novels|titles) (?:by|in this series)|"
-    r"you (?:may|might) also (?:like|enjoy)|coming soon|forthcoming|du même auteur|del mismo autor|"
-    r"vom selben autor|dello stesso autore)\b", re.I)
+    r"previous titles|you (?:may|might) also (?:like|enjoy)|coming soon|forthcoming|du m[eê]me auteur|"
+    r"del mismo autor|vom selben autor|dello stesso autore)\b|^\s*works by\b").replace(" ", r"\s+"), re.I | re.M)
 PRAISE = re.compile(r"\b(?:praise|acclaim) for\b", re.I)
 GENERIC = frozenset(("introduction", "contents", "table of contents", "preface", "foreword", "prologue", "dedication",
                      "acknowledgements", "acknowledgments", "copyright", "cover", "title page", "index", "untitled",
                      "chapter 1", "chapter one", "about the author"))
 ARTICLES = frozenset(("a", "an", "the"))
-JOINERS = frozenset(("and", "at", "for", "from", "in", "of", "on", "to", "with", *ARTICLES))
-CARRIES_ON = frozenset(("and", "for", "of", "to", "the"))       # a next line that starts so continues the title
+JOINERS = frozenset(("and", "&", "at", "for", "from", "in", "of", "on", "to", "with", *ARTICLES))
+# A next line that starts so continues the title. After a blank line, "To my parents" is a dedication.
+CARRIES_ON = frozenset(("and", "&", "for", "of", "to", "the"))
+CARRIES_OVER_A_BLANK = frozenset(("and", "&", "of"))
 BESIDE = frozenset(("by", "copyright", "written", "edited", "translated", "illustrated", "edition", "volume", "vol",
-                    "first", "second", "third", "fourth", "fifth", "revised", "updated"))
+                    "revised", "updated"))
+ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth")
 # A mark that ends a phrase. A plain hyphen joins words, so it ends one only between spaces.
-STOP = re.compile(r"[.,:;!?()\[\]{}|/\"\u201c\u201d\u00ab\u00bb\u2012-\u2015\u00a9\u00ae\u2122\u2022\u00b7=]|\s-\s")
+MARKS = r".,:;!?()\[\]{}|/\"\u201c\u201d\u00ab\u00bb\u2012-\u2015\u00a9\u00ae\u2122\u2022\u00b7="
+STOP = re.compile(rf"[{MARKS}]|\s-\s")
+TOKEN = re.compile(rf"[^\s{MARKS}]+")
+SHOWN = 160         # characters of the printed line that are kept
+
+
+@lru_cache(maxsize=4096)
+def _marks(gap: str) -> frozenset[str]:
+    """The marks between two words that end a phrase."""
+    return frozenset("".join(STOP.findall(gap))) - frozenset(" \t\n\u00a0")
 
 
 class Word(NamedTuple):
     text: str
-    line: int
-    joined: bool        # no mark and no line end between this word and the one before
+    start: int          # where the printed word stands in the page text
+    end: int
+    gap: str            # what is printed between the word before and this one
+
+    @property
+    def new_line(self) -> bool:
+        return "\n" in self.gap
+
+    @property
+    def joined(self) -> bool:
+        """No mark and no line end between this word and the one before."""
+        return not self.new_line and not _marks(self.gap)
+
+
+@lru_cache(maxsize=4096)
+def _keys(printed: str) -> tuple[str, ...]:
+    """The comparable words of one printed word: Jean-Paul is two. An & is a word of its own."""
+    return tuple(key for part in re.split("(&)", unicodedata.normalize("NFKC", printed))
+                 for key in (part if part == "&" else text_key(part)).split())
 
 
 def _words(text: str) -> list[Word]:
-    return [Word(word, number, index > 0)
-            for number, line in enumerate(text.splitlines()) for part in STOP.split(line)
-            for index, word in enumerate(text_key(part).split())]
+    words, end = [], 0
+    for token in TOKEN.finditer(text):
+        keys = _keys(token[0])
+        for index, key in enumerate(keys):
+            words.append(Word(key, *token.span(), "" if index else text[end:token.start()]))
+        if keys:
+            end = token.end()
+    return words
 
 
-def _printed(lines: list[str], first: int, last: int) -> str:
-    return " / ".join(line.strip() for line in lines[first:last + 1] if line.strip())[:160]
+def _runs(want: list[str], words: list[Word]):
+    """Each index in words where the words of want stand one after another."""
+    for at in range(len(words) - len(want) + 1) if want else ():
+        if words[at].text == want[0] and all(words[at + i].text == word for i, word in enumerate(want)):
+            yield at
+
+
+def _lines(text: str) -> str:
+    """The text with every kind of line end as a line feed."""
+    return "\n".join(text.splitlines())
+
+
+def _printed(text: str, first: Word, last: Word) -> str:
+    """The lines that hold first to last, cut to a window around them when they are long."""
+    room = max(SHOWN - 2 * text.count("\n", first.start, last.end) - (last.end - first.start), 0)
+    low = max(text.rfind("\n", max(first.start - SHOWN, 0), first.start) + 1, first.start - room // 2)
+    high = text.find("\n", last.end, last.end + SHOWN)
+    high = min(high if high >= 0 else len(text), last.end + room - (first.start - low))
+    return " / ".join(line.strip() for line in text[low:high].split("\n") if line.strip())[:SHOWN]
 
 
 def _loose(text: str) -> str:
     """The same text with ordinary typesetting differences removed."""
-    text = re.sub(r"(\w)[-\u2010\u00ad][ \t]*\n[ \t]*(\w)", r"\1\2", text)          # a word broken over two lines
+    text = re.sub(r"(\w)[-\u2010\u00ad][ \t]*\n[ \t]*(\w)", r"\1\2", _lines(text))  # a word broken over two lines
     text = text.replace("\u00ad", "-")          # many PDF fonts give a visible hyphen as a soft hyphen
-    text = re.sub(r"(?<!\w)\w(?:[ \t]\w){2,}(?!\w)", lambda m: re.sub(r"\s", "", m[0]), text)      # D U N E
-    text = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))       # Latin, Greek, Cyrillic marks
+    text = re.sub(r"(?<!\w)\w(?:[ \t\u00a0]\w){2,}(?!\w)", lambda m: re.sub(r"\s", "", m[0]), text)      # D U N E
+    text = re.sub(r"(?<=[^\W\d_])[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+", "", text)                    # a footnote mark
+    # Latin, Greek and Cyrillic marks, and Arabic vowel marks
+    text = re.sub("[\u0300-\u036f\u064b-\u0652\u0670]", "", unicodedata.normalize("NFKD", text))
     return unicodedata.normalize("NFC", text).replace("&", " and ")
 
 
-def _title_on(title: str, text: str, authors: list[str]) -> tuple[bool, str] | None:
-    """(whole, printed line) for the title on one page, or None. whole is False when the words are only part
-    of a longer phrase, such as The Art in The Art of Electronics."""
+PART, NUMBERED, WHOLE = range(3)
+
+
+def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple[int, str] | None:
+    """(how, printed line) for the best occurrence of the title on one page, or None. PART is only part of a
+    longer phrase, such as The Art in The Art of Electronics. NUMBERED has a number beside it, such as Catch 22."""
     key = text_key(title)
     if _no_space_script(key):
-        return (True, "") if find_run(title, [(0, text)]) is not None else None
-    want, words, lines, part = key.split(), _words(text), text.splitlines(), None
+        return (WHOLE, "") if find_run(title, [(0, text)]) is not None else None
+    want, words = [word.text for word in _words(title)], _words(text)
+    own_subtitle = [word.text for word in _words(subtitle)]
     beside = BESIDE | {word for name in authors for word in text_key(name).split()}
-    for start in range(len(words) - len(want) + 1) if want else ():
-        end = start + len(want)
-        if [word.text for word in words[start:end]] != want:
-            continue
-        printed = _printed(lines, words[start].line, words[end - 1].line)
-        before, after = words[start - 1] if start else None, words[end] if end < len(words) else None
-        if before is None:
-            left = True
-        elif words[start].joined:
-            left = before.text.isdecimal() or before.text in beside
-        else:       # THE / HOBBIT: the line above ends in a word that needs this one
-            left = not (before.line + 1 == words[start].line and before.text in JOINERS and want[0] not in ARTICLES)
-        if after is None:
-            right = True
-        elif after.joined:
-            right = after.text.isdecimal() or after.text in beside
-        else:
-            right = not (after.line == words[end - 1].line + 1 and after.text in CARRIES_ON)
-        if left and right:
-            return True, printed
-        part = part or (False, printed)
-    return part
+
+    def joined_word(word: Word) -> int:
+        return NUMBERED if word.text.isdecimal() else WHOLE if word.text in beside else PART
+
+    def before(at: int) -> int:
+        if at == 0:
+            return WHOLE
+        if words[at].joined:
+            return joined_word(words[at - 1])
+        # THE / HOBBIT: the line above ends in a word that needs this one
+        cut = words[at].new_line and words[at - 1].text in JOINERS and want[0] not in ARTICLES
+        return PART if cut else WHOLE
+
+    def after(at: int) -> int:
+        following = [word.text for word in words[at:at + max(len(own_subtitle), 2)]]
+        if not following or (own_subtitle and following[:len(own_subtitle)] == own_subtitle):
+            return WHOLE
+        if words[at].joined:
+            if following[:2] == ["a", "novel"]:
+                return after(at + 2)
+            if ORDINAL.fullmatch(following[0]) and following[1:2] == ["edition"]:
+                return WHOLE
+            return joined_word(words[at])
+        blank = re.search(r"\n\s*\n", words[at].gap)
+        cut = words[at].new_line and following[0] in (CARRIES_OVER_A_BLANK if blank else CARRIES_ON)
+        return PART if cut else WHOLE
+
+    best = None
+    for at in _runs(want, words):
+        end = at + len(want)
+        how = min(before(at), after(end))
+        if best is None or how > best[0]:
+            best = how, _printed(text, words[at], words[end - 1])
+        if how == WHOLE:
+            break
+    return best
 
 
 def _best(pages: list[Page], look) -> Hit | None:
@@ -141,21 +214,35 @@ def _best(pages: list[Page], look) -> Hit | None:
     return first
 
 
-def title_finder(authors: list[str], front: int):
+def _other_books(title: str, text: str) -> int:
+    """Where a list of other books starts on a page, or its end. A marker that is part of the title is none."""
+    own = None
+    for marker in OTHER_BOOKS.finditer(text):
+        if own is None:
+            want, words = [word.text for word in _words(title)], _words(text)
+            own = [(words[at].start, words[at + len(want) - 1].end) for at in _runs(want, words)]
+        if not any(start < marker.end() and marker.start() < end for start, end in own):
+            return text.rfind("\n", 0, marker.start()) + 1
+    return len(text)
+
+
+def title_finder(authors: list[str], front: int, subtitle: str = ""):
     """Find a book's title: whole, on one of the front pages, and outside a list of other books."""
     def on_page(title: str, number: int, text: str) -> Hit | None:
-        found, note = _title_on(title, text, authors), ""
-        if found is None or not found[0]:
-            loose = _title_on(_loose(title), _loose(text), authors)
-            if loose and (loose[0] or found is None):
+        found, note = _title_on(title, text, authors, subtitle), ""
+        if found is None or found[0] != WHOLE:
+            loose = _title_on(_loose(title), _loose(text), authors, _loose(subtitle))
+            if loose and (found is None or loose[0] > found[0]):
                 found, note = loose, LOOSE
         if found is None:
             return None
-        whole, line = found
+        how, line = found
         if text_key(title) in GENERIC:
             return Hit(number, line, "too general to prove a title", False)
-        if not whole:
+        if how == PART:
             return Hit(number, line, "printed only inside a longer phrase", False)
+        if how == NUMBERED:
+            return Hit(number, line, "printed only beside a number", False)
         if number > front:
             return Hit(number, line, "printed only after the front pages", False)
         return Hit(number, line, note)
@@ -163,8 +250,8 @@ def title_finder(authors: list[str], front: int):
     def find(title: str, pages: list[Page]) -> Hit | None:
         own, others = [], []
         for number, text in pages:
-            match = OTHER_BOOKS.search(text)
-            cut = text.rfind("\n", 0, match.start()) + 1 if match else len(text)
+            text = _lines(text)
+            cut = _other_books(title, text)
             own.append((number, text[:cut]))
             others.append((number, text[cut:]))
         hit = _best(own, lambda number, text: on_page(title, number, text))
@@ -184,18 +271,24 @@ def find_phrase(phrase: str, pages: list[Page]) -> Hit | None:
     return Hit(page, note=LOOSE) if page is not None else None
 
 
-SUFFIXES = frozenset(("jr", "sr", "ii", "iii", "iv", "phd", "md"))
-BETWEEN_NAMES = frozenset(("and", "with", "et", "und", "y", "by", "e"))
+SUFFIXES = frozenset(("jr", "sr", "ii", "iii", "iv", "phd", "md", "inc", "ltd", "llc"))
+BETWEEN_NAMES = frozenset(("and", "&", "with", "et", "und", "by"))
+# Words that may stand directly beside an author's name without being part of it.
+ROLES = frozenset((
+    "the", "author", "authors", "written", "edited", "editor", "editors", "translated", "translator", "illustrated",
+    "illustrator", "story", "text", "art", "illustrations", "photographs", "foreword", "introduction", "afterword",
+    "copyright", "dr", "prof", "professor", "sir", "rev", "mr", "mrs", "ms", "ph", *SUFFIXES))
+SHORTENED = frozenset(("st", "dr", "prof", "mr", "mrs", "ms", "rev"))       # a point after these ends no phrase
+HELPER = re.compile(r"\b(?:translated|translation|foreword|preface|introduction|afterword|cover(?:\s+(?:design|art))?|"
+                    r"designed)\s+by\W*$", re.I)
 
 
-def _name_parts(name: str) -> tuple[list[str], str]:
-    """The given names and initials in order, then the surname. Smith, John is read as John Smith."""
+def _name_parts(name: str) -> list[str]:
+    """The words of a name in the order it is spoken, without Jr. and the like. Smith, John is John Smith."""
     last, comma, first = name.partition(",")
     if comma and text_key(first) and text_key(first).split()[0] not in SUFFIXES:
         name = f"{first} {last}"
-    words = [word for word in text_key(name).split() if word not in SUFFIXES]
-    surname = max((i for i, word in enumerate(words) if len(word) > 1), default=None)
-    return (words[:surname], words[surname]) if surname is not None else ([], "")
+    return [word.text for word in _words(name) if word.text not in SUFFIXES]
 
 
 def _same_given(given: list[str], printed: list[str]) -> bool | None:
@@ -203,7 +296,7 @@ def _same_given(given: list[str], printed: list[str]) -> bool | None:
 
     An initial agrees with a name that starts with it. A name may be printed with extra initials or one
     extra middle name, and an initial of ours may be left out, but never a whole name."""
-    if "".join(word[0] for word in given) == "".join(printed) and all(len(word) == 1 for word in given):
+    if "".join(given) == "".join(printed) and any(all(len(word) == 1 for word in side) for side in (given, printed)):
         return True                                                                  # J. R. R. printed as JRR
     exact, extra, rest = True, 0, list(printed)
     for index, word in enumerate(given):
@@ -221,89 +314,115 @@ def _same_given(given: list[str], printed: list[str]) -> bool | None:
     return False if extra > 1 else True if exact else None
 
 
-def _quoted(line: str, first: str) -> bool:
-    """Whether a name is printed as the source of a quotation: after a closing quote, after a dash that
-    starts the line, or after a comma that follows a lower-case word, as in `A triumph, Stephen King`."""
-    found = re.search(rf"\b{re.escape(first)}", line, re.I)
-    before = line[:found.start()] if found else ""
-    return bool(re.search("[\u201d\"\u00bb][\\s,\u2012-\u2015-]*$|^\\s*[\u2012-\u2015~-]\\s*$", before)
-                or re.search(r"(?<!\w)[a-z\u00df-\u00ff]+,\s*$", before))
+def _name_runs(name: str, text: str, words: list[Word]):
+    """(first, last, note, turned) for each place where the name may be printed. turned is Smith, John."""
+    def inside(first: int, last: int, comma_at: int | None = None) -> bool:
+        """No mark but a point splits the words, and a comma stands at comma_at when that is given."""
+        return all(_marks(words[i].gap) - {"."} == ({","} if i == comma_at else set()) for i in range(first + 1, last + 1))
 
-
-def _author_on(name: str, number: int, text: str) -> Hit | None:
-    given, surname = _name_parts(name)
-    # A mark splits two names, but the point after an initial does not.
-    words = _words(re.sub(r"\b(\w)\.", r"\1 ", text))
-    lines, best = text.splitlines(), None
-
-    def hit(first: int, last: int, start: str, note: str) -> Hit:
-        line = _printed(lines, first, last)
-        return (Hit(number, line, "printed only as the source of a quotation", False)
-                if _quoted(lines[first], start) else Hit(number, line, note))
-
-    for at, word in enumerate(words):
-        if word.text != surname:
-            continue
-        if not given:                               # a single name such as Voltaire
-            line = _printed(lines, word.line, word.line)
-            found = _title_on(name, line, [])
-            best = best or Hit(number, line, "", bool(found and found[0]))
-            if best.proven:
-                return best
-            continue
-        # John Smith, over two lines or with middle names. A name never runs past a mark or a word like and.
+    # The whole name as it was proposed, with the marks it was proposed with.
+    own = _words(name)
+    for at in _runs([word.text for word in own], words):
+        if all(_marks(words[at + i].gap) <= _marks(own[i].gap) | {"."} for i in range(1, len(own))):
+            yield at, at + len(own) - 1, "", any("," in word.gap for word in own[1:])
+    # The whole name turned: Garcia Marquez, Gabriel.
+    spoken = _name_parts(name)
+    for split in range(1, len(spoken)):
+        for at in _runs(spoken[split:] + spoken[:split], words):
+            comma, last = at + len(spoken) - split, at + len(spoken) - 1
+            if inside(at, last, comma) and not any(word.new_line for word in words[at + 1:last + 1]):
+                yield at, last, "", True
+    # Other given names or initials beside the surname.
+    given, surname = spoken[:-1], spoken[-1] if spoken else ""
+    if not given or len(surname) == 1:
+        return
+    for at in _runs([surname], words):
         for start in range(at - 1, max(at - len(given) - 5, -1), -1):
-            if words[start].text in BETWEEN_NAMES or (not words[start + 1].joined
-                                                      and words[start + 1].line == words[start].line):
+            if not inside(start, start + 1) or _between(text, words[start]):
                 break
             same = _same_given(given, [word.text for word in words[start:at]])
-            if same is False:
-                continue
-            clear = start == 0 or not words[start].joined or words[start - 1].text in BETWEEN_NAMES
-            if same or clear:
-                found = hit(words[start].line, word.line, words[start].text, "" if same else "printed with initials")
-                if found.proven:
-                    return found
-                best = best or found
-                break
-        # Smith, John: nothing may be joined to either end, or Mary Smith, John Brown would name John Smith.
-        if word.joined and words[at - 1].text not in BETWEEN_NAMES:
-            continue
-        for end in range(at + 1, min(at + len(given) + 3, len(words))):
-            if words[end].line != word.line:
-                break
-            after = words[end + 1] if end + 1 < len(words) else None
-            if after and after.joined and after.text not in BETWEEN_NAMES:
-                continue
-            same = _same_given(given, [w.text for w in words[at + 1:end + 1]])
             if same is not False:
-                found = hit(word.line, word.line, word.text, "" if same else "printed with initials")
-                if found.proven:
-                    return found
-                best = best or found
+                yield start, at, "" if same else "printed with initials", False
+        for end in range(at + 1, min(at + len(given) + 3, len(words))):
+            comma = "," in words[at + 1].gap
+            if words[end].new_line or not inside(at, end, at + 1 if comma else None):
                 break
+            same = _same_given(given, [word.text for word in words[at + 1:end + 1]])
+            if same is not False:
+                yield at, end, "printed with initials" if same is None else "" if comma else "printed in the other order", True
+
+
+def _between(text: str, word: Word) -> bool:
+    """Whether a word joins two names. A lone small e or y does in Portuguese and Spanish, an initial does not."""
+    return word.text in BETWEEN_NAMES or (text[word.start:word.end] in ("e", "y") and text[word.end:word.end + 1] != ".")
+
+
+def _quoted(before: str, above: str, title: str) -> bool:
+    """Whether a name is printed as the source of a quotation: after a closing quote on its line or the one
+    above, after a dash that starts the line or follows small letters, or after a comma that follows a word in
+    small letters, as in `A triumph, Stephen King`. The book's own title before the name is no quotation."""
+    said = before.strip() or above.strip()
+    if text_key(said) and text_key(said) in {text_key(part) for part in (title, *title.split(": "))}:
+        return False
+    if re.search("(?:[\u201d\"\u00bb]|[.!?]['\u2019])[\\s,\u2012-\u2015-]*$", said):
+        return True
+    dash = re.search(r"(?:^|(\w)\W*?)(?:[\u2012-\u2015~]|(?<!\S)-)\s*$", before.lstrip())
+    return bool(dash and (dash[1] is None or dash[1].islower()) or re.search(r"(?<!\w)[a-z\u00df-\u00ff]+,\s*$", before))
+
+
+def _author_on(name: str, number: int, text: str, title: str) -> Hit | None:
+    words, best = _words(text), None
+    title_words = {word.text for word in _words(title)}
+
+    def tied(at: int) -> bool:
+        """Whether words[at] and the word before it read as one phrase. The point of an initial ends none."""
+        word, previous = words[at], words[at - 1]
+        return word.joined or (word.gap.strip(" \t\u00a0") == "." and (len(previous.text) == 1 or previous.text in SHORTENED))
+
+    def outside(word: Word) -> bool:
+        return (word.text.isdecimal() or word.text in ROLES or word.text in title_words or _between(text, word))
+
+    for first, last, note, turned in _name_runs(name, text, words):
+        clear = ((first == 0 or not tied(first) or outside(words[first - 1]))
+                 and (last + 1 == len(words) or not tied(last + 1) or outside(words[last + 1])))
+        if turned and not clear:
+            continue                                # Mary Smith, John Brown does not name John Smith
+        start = words[first].start
+        above, _, before = text[max(start - 300, 0):start].rpartition("\n")
+        above = above.rstrip().rpartition("\n")[2]
+        if not clear:
+            problem = "printed only as part of a longer name"
+        elif HELPER.search(before if before.strip() else above):
+            problem = "printed only as translator, foreword writer or designer"
+        elif _quoted(before, above, title):
+            problem = "printed only as the source of a quotation"
+        else:
+            return Hit(number, _printed(text, words[first], words[last]), note)
+        best = best or Hit(number, _printed(text, words[first], words[last]), problem, False)
     return best
 
 
-def find_author(name: str, pages: list[Page]) -> Hit | None:
-    """An author printed as one name, in either order, outside praise for the book."""
+def find_author(name: str, pages: list[Page], title: str = "") -> Hit | None:
+    """An author printed as one name, in either order, outside praise for the book. The words of the book's
+    title may stand beside the name."""
     key = text_key(name)
     if _no_space_script(key):
         # No word edges to split on, so match the whole name. One character would match almost any page.
         page = find_run(name, pages) if len(key.replace(" ", "")) > 1 else None
         return Hit(page) if page is not None else None
-    if not _name_parts(name)[1]:
+    if all(len(word) == 1 for word in key.split()):
         return None
 
     def on_page(number: int, text: str) -> Hit | None:
+        text = _lines(text)
         praise = PRAISE.search(text)
         text = text[:praise.start()] if praise else text
-        found = _author_on(name, number, text)
+        found = _author_on(name, number, text, title)
         if found and found.proven:
             return found
         # Marks left out, and a footnote number after the name.
         plain = re.sub(r"(?<=[^\W\d_])\d{1,2}\b", "", _loose(unicodedata.normalize("NFKC", text)))
-        loose = _author_on(_loose(name), number, plain)
+        loose = _author_on(_loose(name), number, plain, _loose(title))
         if loose and loose.proven:
             return loose._replace(note=loose.note or LOOSE)
         return found or loose
@@ -345,8 +464,9 @@ def _author_names(row: dict) -> list[str]:
 
 def _author_fields(row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
     # Every kind checks its authors: the row's author is written to the file whatever its type.
-    return [_field("author", name, locate(find_author, name, book_text, read_text))
-            for name in _author_names(row)]
+    def find(name: str, pages: list[Page]) -> Hit | None:
+        return find_author(name, pages, row.get("title", ""))
+    return [_field("author", name, locate(find, name, book_text, read_text)) for name in _author_names(row)]
 
 
 def _name_words(row: dict) -> list[str]:
@@ -367,7 +487,8 @@ def check_book(row: dict, book_text: list[Page], read_text: list[Page]) -> list[
     main_title, subtitle = _title_parts(row)
     names = _author_names(row)
     front = EPUB_FIRST if str(row.get("src", "")).lower().endswith(".epub") else PDF_FIRST
-    fields = [_field("title", main_title, locate(title_finder(names, front), main_title, book_text, read_text))]
+    fields = [_field("title", main_title, locate(
+        title_finder(names, front, subtitle), main_title, book_text, read_text))]
     if subtitle.strip():
         fields.append(_field("subtitle", subtitle, locate(find_phrase, subtitle, book_text, read_text)))
     fields.extend(_author_fields(row, book_text, read_text))
