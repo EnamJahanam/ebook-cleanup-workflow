@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from build_manifest import _file_name, build_entries, normalize_magazine
+from build_manifest import _file_name, build_entries, issue_fields, normalize_magazine
 from preflight import control_field, name_too_long
 from proposal import prepare_row
 
@@ -456,3 +456,11 @@ def test_a_long_name_in_a_script_without_spaces_keeps_as_much_as_fits():
     name = _file_name(".pdf", "A " + "\u672c" * 300)
     fits = 249 if os.name == "nt" else 83                     # 251 characters, or 251 bytes at three bytes each
     assert name == "A " + "\u672c" * fits + ".pdf" and not name_too_long(name)
+
+
+def test_an_issue_number_is_no_day_and_may_have_a_comma():
+    fields = issue_fields("RasPi ISSUE 25 MAY 2016")
+    assert (fields["issue number"], fields["day"], fields["month"], fields["year"]) == (25, None, "may", 2016)
+    assert issue_fields("RasPi Issue 25 14 May 2016")["day"] == 14
+    assert issue_fields("RasPi $5.25 May 2016")["day"] is None
+    assert issue_fields("RasPi Issue 1,412")["issue number"] == 1412

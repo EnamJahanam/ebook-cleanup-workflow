@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import zipfile
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -15,7 +15,7 @@ import lxml.html
 import lxml.html.defs
 import pymupdf
 
-from build_manifest import MONTHS, issue_fields
+from build_manifest import ISSUE_LABEL, MONTHS, NUMBER_LABEL, issue_fields, join_thousands, without_labelled
 from common import COMIC_FORMATS, edge_positions, text_key
 from epub_package import EpubPackage
 from metadata import split_creators
@@ -557,32 +557,46 @@ def check_book(row: dict, book_text: list[Page], read_text: list[Page]) -> list[
 
 MONTH_WORDS = {name.casefold(): name.casefold() for name in MONTHS}
 MONTH_WORDS.update({name[:3]: name for name in list(MONTH_WORDS)}, sept="september")
-NEXT_ISSUE = re.compile(r"\bnext (issue|month|week|time)\b|^[ \t]*(?:coming )?next[ \t]*(?:[:!.\u2012-\u2015-].*)?$", re.I)
+NEXT_ISSUE = re.compile(r"\bnext (issue|month|week|time)\b|"
+                        r"^[ \t]*(?:coming )?next(?:[ \t]*[:!.\u2012-\u2015].*|[ \t]+-.*|[ \t]*)$", re.I)
 PAGE_NUMBER = re.compile(r"^\s*\d{1,3}\b|\b\d{1,3}\s*$")
-ON_SALE = re.compile(r"\bon sale\b(?![ \t]+now\b)", re.I)
-AFTER_ONE = "of|cover|variant|spring|summer|autumn|fall|winter"         # SAGA #1 OF 6 names the issue, #1 magazine does not
-# A number that does not name this issue: a claim such as `#1 magazine`, another issue in running text, an address.
-OTHER_NUMBER = re.compile(
-    rf"(?<!issue)(?<!issue )(?:#|\bno\.?)[ \t]*1\b(?=(?:-|[ \t]+)(?!(?:{'|'.join(MONTH_WORDS)}|{AFTER_ONE})\b)[^\W\d_])|"
-    r"(?<!what['\u2019]s\s)\b(?:in|see|from|since|until)\s+(?:issues?\s*(?:#\s*|no\.?\s*)?|#)\d+|"
-    r"\b(?:suite|unit|apt\.?|room|box|floor|level)\s*#\d+", re.I)
+ON_SALE = re.compile(r"\bon sale\b\W*(.*)", re.I)
+# An issue number, and what follows it when it is a double issue (25/26) or a range (#1-6). No issue has six digits.
+NUMBER = re.compile(rf"(?:({ISSUE_LABEL})|{NUMBER_LABEL})(\d{{1,5}})\b"
+                    r"(?:(?:\s*[/&]\s*|[\u2010-\u2015-]|\s*[\u2010-\u2015-]\s*(?=#))#?(\d{1,5})\b)?", re.I)
+# `#1 magazine` is a claim. SAGA #1 OF 6 and No 1 October name the issue.
+CLAIM = re.compile(rf"(?:-|[ \t]+)(?!(?:{'|'.join(MONTH_WORDS)}|of|cover|variant|spring|summer|autumn|fall|winter)\b)"
+                   r"[^\W\d_]", re.I)
+# Words that make a number or a page say something about another issue, or about none.
+NOT_THIS = re.compile(
+    rf"(?<!what['\u2019]s\s)\b(?:in|see|from|since|until)\s+(?:{ISSUE_LABEL}|#)\d+|\b(?:this|every|each)\s+issue\b|"
+    r"\blgy(?:\s*#)?\s*\d+|\b(?:continue|conclude)[sd]?\s+in\b\s*.*", re.I)
 CLOSING = frozenset(("before", "until", "till", "by", "ends", "closes", "expires"))
 
 
 def _this_issue(text: str) -> str:
-    """The page without what it says about another issue: from a next-issue line on, and any on-sale line.
-    A contents line, `98 Next month`, drops only itself."""
-    kept = []
-    for line in text.splitlines():
+    """The page without what it says about another issue: from a next-issue line on, and any on-sale notice with
+    the issue number above it and the date below it. A contents line, `98 Next month`, drops only itself."""
+    lines = [line for line in join_thousands(text).splitlines() if line.strip()]
+    kept, dated = [], False                 # dated: this line is the date of the on-sale line above it
+    for at, line in enumerate(lines):
         match = NEXT_ISSUE.search(line)
         if match:
             if ((match[1] or "").lower() in ("issue", "month") and PAGE_NUMBER.search(line)
                     and not re.search(r"\bissue\b|#", line[match.end():], re.I)):
                 continue
             break
-        if not ON_SALE.search(line):
+        if dated:
+            dated = False
+            continue
+        sale = ON_SALE.search(line)
+        if sale and not re.match(r"\s*now\b", sale[1] or "".join(lines[at + 1:at + 2]), re.I):
+            if kept and NUMBER.search(kept[-1]):
+                kept.pop()
+            dated = not sale[1]
+        else:
             kept.append(line)
-    return "\n".join(kept)
+    return NOT_THIS.sub(" ", "\n".join(kept))
 
 
 def _date_finder(year: int, month: str | None, day: int | None):
@@ -591,7 +605,7 @@ def _date_finder(year: int, month: str | None, day: int | None):
 
     def find(_value, pages: list[Page]) -> Hit | None:
         for page, text in pages:
-            words = text_key(_this_issue(text)).split()
+            words = text_key(without_labelled(_this_issue(text))).split()
             for at, word in enumerate(words):
                 if word != str(year):
                     continue
@@ -622,33 +636,44 @@ def _date_finder(year: int, month: str | None, day: int | None):
     return find
 
 
-def _first_number(pages: list[Page], printed, wanted: int) -> Hit | None:
-    """wanted on a page, uncertain when an earlier page prints a different number."""
-    earlier = None
-    for page, text in pages:
-        numbers = printed(text)
-        if wanted in numbers:
-            if earlier is None:
-                return Hit(page)
-            return Hit(page, "", f"page {earlier[0]} prints {earlier[1]}", False)
-        if numbers and earlier is None:
-            earlier = (page, min(numbers))
-    return None
+def _issue_numbers(text: str, series: str = "") -> list[tuple[int, ...]]:
+    """The labelled issue numbers in the order they are printed, a double issue as one. For a comic, series is
+    given: only `issue N` counts without the series on the page, and a range such as #1-6 is ()."""
+    named, found = bool(series) and find_run(series, [(0, text)]) is not None, []
+    for match in NUMBER.finditer(text):
+        first, second = int(match[2]), match[3] and int(match[3])
+        if series and not (named or match[1]):
+            continue
+        if first == 1 and not match[1] and CLAIM.match(text, match.end()):
+            before = text[max(match.start() - 2 * len(series) - 20, 0):match.start()].rpartition("\n")[2]
+            if not (series and f" {text_key(before)}".endswith(f" {text_key(series)}")):
+                continue
+        if series:
+            found.append(() if second or (match[1] or "").lower().startswith("issues") else (first,))
+        else:
+            found.append((first, second) if second == first + 1 else (first,))      # not Issue 25-12 October
+    return found
 
 
-def _issue_finder(issue: int):
-    pattern = re.compile(r"(?:\bissues?\s*(?:#\s*)?|\bno(?:\.\s*|\s+)(?:#\s*)?|#)(\d+)\b"
-                         r"(?:\s*[/&\u2010-\u2015-]\s*(\d+)\b)?", re.I)
+def _number_finder(numbers, wanted: int, *sources: list[Page]):
+    """Find wanted among the numbers of a page. The first number printed is the number of the file, so wanted is
+    uncertain after another number on its page, or on an earlier page of the book text or of the readings."""
+    read = cache(lambda text: [number for number in numbers(_this_issue(text)) if number])
 
-    def printed(text: str) -> set[int]:
-        numbers = set()
-        for match in pattern.finditer(OTHER_NUMBER.sub(" ", _this_issue(text))):
-            first = int(match[1])
-            numbers.add(first)
-            if match[2] and int(match[2]) == first + 1:         # a double issue, not Issue 25 - 12 October
-                numbers.add(first + 1)
-        return numbers
-    return lambda _value, pages: _first_number(pages, printed, issue)
+    def find(_value, pages: list[Page]) -> Hit | None:
+        for page, text in sorted(pages):
+            found = read(text)
+            if not any(wanted in number for number in found):
+                continue
+            before = [(other, read(earlier)[0]) for source in sources for other, earlier in source
+                      if other < page and read(earlier)]
+            if before and wanted not in min(before)[1]:
+                return Hit(page, "", f"page {min(before)[0]} prints {min(before)[1][0]}", False)
+            if wanted not in found[0]:
+                return Hit(page, "", f"page {page} prints {found[0][0]} first", False)
+            return Hit(page)
+        return None
+    return find
 
 
 def _magazine_parts(title: str) -> tuple[dict, str, list[str]]:
@@ -657,7 +682,7 @@ def _magazine_parts(title: str) -> tuple[dict, str, list[str]]:
     Every word of an issue name is the masthead, the date, the issue number, the country, or one of
     the other words, so no word of the name goes unchecked except the country."""
     parts = issue_fields(title)
-    rest = text_key(title).split()
+    rest = text_key(join_thousands(title)).split()
 
     def drop(matches) -> None:
         for index, word in enumerate(rest):
@@ -706,8 +731,8 @@ def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> l
             _date_finder(parts["year"], month, parts["day"]), date, book_text, read_text)))
     if parts["issue number"] is not None:
         issue = parts["issue number"]
-        fields.append(_field("issue_number", str(issue),
-                             locate(_issue_finder(issue), str(issue), book_text, read_text)))
+        finder = _number_finder(_issue_numbers, issue, book_text, read_text)
+        fields.append(_field("issue_number", str(issue), locate(finder, str(issue), book_text, read_text)))
     if rest:
         words = " ".join(rest)
         fields.append(_field("other_words", words, locate(_all_words, words, book_text, read_text)))
@@ -733,26 +758,20 @@ def comic_parts(title: str) -> dict:
             "year": int(match["year"]) if match["year"] else None}
 
 
-def _comic_number_finder(series: str, kind: str | None, issue: int):
-    labels = {"issue": r"\bissue\s*(?:#\s*)?(\d+)\b", "volume": r"\bvol(?:ume|\.)?\s*(\d+)\b"}
-    volume = kind == "volume"
-    own = re.compile(labels["volume" if volume else "issue"], re.I)
-    other = re.compile(labels["issue" if volume else "volume"], re.I)
-    short = re.compile(r"(?:#|\bno\.?\s*)(\d+)\b", re.I)            # needs the series on the same page
+def _comic_numbers(series: str, kind: str | None, issue: int):
     bare = re.compile(rf"(?m)^[ \t]*0*({issue})[ \t\r]*$")
 
-    def printed(text: str) -> set[int]:
-        text = OTHER_NUMBER.sub(" ", _this_issue(text))
-        numbers = {int(match[1]) for match in own.finditer(text)}
-        if find_run(series, [(0, text)]) is not None:
-            if not volume:
-                numbers.update(int(match[1]) for match in short.finditer(text))
-            # A bare number counts only alone on its own line, on a page that does not label the number as the
-            # other kind. A price, "Book 3" or "3 of 6" proves nothing.
-            if bare.search(text) and not other.search(text) and not short.search(text):
-                numbers.add(issue)
-        return numbers
-    return lambda _value, pages: _first_number(pages, printed, issue)
+    def numbers(text: str) -> list[tuple[int, ...]]:
+        own = _issue_numbers(text, series)
+        other = [(int(match[1]),) for match in re.finditer(r"\bvol(?:ume|\.)?\s*(\d{1,5})\b", text, re.I)]
+        if kind == "volume":
+            own, other = other, own
+        # A bare number counts only alone on its own line, on a page that names the series and labels no number.
+        # A price, "Book 3" or "3 of 6" proves nothing.
+        if not own and not other and bare.search(text) and find_run(series, [(0, text)]) is not None:
+            return [(issue,)]
+        return own
+    return numbers
 
 
 def _year_finder(year: int):
@@ -771,8 +790,9 @@ def check_comic(row: dict, book_text: list[Page], read_text: list[Page]) -> list
     fields = [_field("series", parts["series"], locate(find_phrase, parts["series"], book_text, read_text))]
     if parts["number"] is not None:
         issue = parts["number"]
-        fields.append(_field("number", str(issue), locate(
-            _comic_number_finder(parts["series"], parts["kind"], issue), str(issue), book_text, read_text)))
+        numbers = _comic_numbers(parts["series"], parts["kind"], issue)
+        finder = _number_finder(numbers, issue, book_text, read_text)
+        fields.append(_field("number", str(issue), locate(finder, str(issue), book_text, read_text)))
     if parts["year"] is not None:
         fields.append(_field("year", str(parts["year"]), locate(
             _year_finder(parts["year"]), str(parts["year"]), book_text, read_text)))

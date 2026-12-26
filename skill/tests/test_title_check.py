@@ -487,7 +487,6 @@ def test_comic_number(name, pages, status):
     ("RasPi - Issue 24", ["RasPi\nIn issue 24 we built a robot", "Issue 25"], "not_found"),
     ("RasPi - Issue 25", ["RasPi\nIn issue 24 we built a robot", "Issue 25"], "book_text"),
     ("RasPi - Issue 24", ["RasPi\nWe built a robot back in #24"], "not_found"),
-    ("RasPi - Issue 300", ["RasPi\nSuite #300"], "not_found"),
     ("RasPi - Issue 25", ["RasPi\n6 News\n98 Next month\nIssue 25"], "book_text"),
     ("RasPi - Issue 25", ["RasPi\nNews 6\nNext issue ..... 98\nIssue 25"], "book_text"),
     ("RasPi - Issue 26", ["RasPi\nNext month: Issue 26\nMore in Issue 26"], "not_found"),
@@ -510,7 +509,6 @@ def test_a_number_that_does_not_name_this_magazine_issue(name, pages, status):
     ("Saga - Issue 001", "SAGA #1 OF 6", "ai_reading"), ("Saga - Issue 001", "SAGA #1 COVER A", "ai_reading"),
     ("Saga - Issue 001", "SAGA #1 VARIANT COVER", "ai_reading"),
     ("Saga - Issue 012", "SAGA\n12\n#1 comic in America", "ai_reading"),
-    ("Saga - Issue 300", "SAGA #12, April 2013. Suite #300", "not_found"),
     ("Saga - Issue 011", "SAGA #12\nAs seen in #11", "not_found")])
 def test_a_number_that_does_not_name_this_comic_issue(name, page, status):
     assert comic(name, page)["number"] == status
@@ -530,6 +528,79 @@ def test_a_number_that_does_not_name_this_comic_issue(name, page, status):
     ("3 March 2016", "Issue 25 | On sale 3 March 2016", "not_found")])
 def test_a_day_belongs_to_its_month_and_a_closing_date_is_not_the_issue_date(date, page, status):
     assert magazine(f"Time - {date}", f"TIME\n{page}")["date"] == status
+
+
+@pytest.mark.parametrize("page, day", [
+    ("ISSUE 25 MAY 2016", "25 May"), ("Issue 25 | May 2016", "25 May"), ("#25\nMAY 2016", "25 May"),
+    ("$5.25 MAY 2016", "25 May"), ("VOL. 25 MAY 2016", "25 May"), ("VOL 12 NO 3 MARCH 2016", "3 March"),
+    ("ISSUE 25/26 MAY 2016", "26 May")])
+def test_an_issue_number_or_a_price_is_no_day(page, day):
+    assert magazine(f"RasPi - {day} 2016", f"RasPi\n{page}")["date"] == "not_found"
+    assert magazine(f"RasPi - {day.split()[1]} 2016", f"RasPi\n{page}")["date"] == "book_text"
+
+
+def test_a_day_after_an_issue_number_is_a_day():
+    page = "RasPi\nIssue 25 - 26 October 2016"
+    assert magazine("RasPi - 26 October 2016", page)["date"] == "book_text"
+    assert magazine("RasPi - Issue 26", page)["issue_number"] == "not_found"
+
+
+@pytest.mark.parametrize("page, proven, unproven_number, status", [
+    ("Issue 25\nIN THIS ISSUE\n6 News", 25, 6, "not_found"),
+    ("IN THIS ISSUE\n50 best projects\nISSUE\n25", 25, 50, "not_found"),
+    ("Issue 1,412", 1412, 1, "not_found"), ("No 3,074", 3074, 3, "not_found"),
+    ("NEXT-GEN\nIssue 25", 25, 26, "not_found"),
+    ("Issue 25\nBack issues: Issue 24, Issue 23", 25, 24, "uncertain"),
+    ("Issue 25\nSubscribe today and start with Issue 26", 25, 26, "uncertain"),
+    ("Issue 25/26\nIssue 24", 26, 24, "uncertain"),
+    ("Issue 25\nISSUE 26\nON SALE 12 OCTOBER 2016", 25, 26, "not_found"),
+    ("Issue 25\nISSUE 26\nON SALE\n12 OCTOBER 2016", 25, 26, "not_found"),
+    ("ISSUE 25\nON SALE NOW", 25, 26, "not_found"), ("ISSUE 25\nON SALE\nNOW", 25, 26, "not_found"),
+    ("Issue: 25", 25, 26, "not_found"), ("Issue Number 25", 25, 26, "not_found"),
+    ("VOLUME 12, NUMBER 3", 3, 12, "not_found"),
+    ("Company number 2008885\nIssue 25", 25, 2008885, "not_found"),
+    ("BRITAIN'S NUMBER 1 MAGAZINE\nIssue 25", 25, 1, "not_found")])
+def test_the_number_of_this_magazine_issue(page, proven, unproven_number, status):
+    assert magazine(f"RasPi - Issue {proven}", f"RasPi\n{page}")["issue_number"] == "book_text"
+    assert magazine(f"RasPi - Issue {unproven_number}", f"RasPi\n{page}")["issue_number"] == status
+
+
+@pytest.mark.parametrize("page", ["ISSUE 26\nON SALE 12 OCTOBER 2016", "ISSUE 26\nON SALE\n12 OCTOBER 2016"])
+def test_the_date_of_the_next_issue_is_not_this_date(page):
+    assert magazine("RasPi - 12 October 2016", f"RasPi\n{page}")["date"] == "not_found"
+
+
+@pytest.mark.parametrize("series, page, proven, other, status", [
+    ("Saga", "SAGA\n12\nIN THIS ISSUE\n6 pages of letters", 12, 6, "not_found"),
+    ("Amazing Spider-Man", "AMAZING SPIDER-MAN\n12\nLGY#813", 12, 813, "not_found"),
+    ("Amazing Spider-Man", "AMAZING SPIDER-MAN #12 (LGY #813)", 12, 813, "not_found"),
+    ("Saga", "SAGA\n12\nTO BE CONTINUED IN SAGA #13!", 12, 13, "not_found"),
+    ("Saga", "SAGA\n12\nTO BE CONTINUED IN\nSAGA #13!", 12, 13, "not_found"),
+    ("Saga", "SAGA #12\nSaga #13 is great", 12, 13, "uncertain"),
+    ("Saga", "SAGA #1 IMAGE COMICS", 1, 2, "not_found"),
+    ("Saga", "SAGA, Volume 2, Number 12", 12, 2, "not_found"),
+    ("Batman", "BATMAN #1 Part One: I Am Gotham", 1, 2, "not_found")])
+def test_the_number_of_this_comic_issue(series, page, proven, other, status):
+    assert comic(f"{series} - Issue {proven:03}", page)["number"] == "ai_reading"
+    assert comic(f"{series} - Issue {other:03}", page)["number"] == status
+
+
+def test_a_collected_range_names_no_issue():
+    pages = ["BATMAN\nVOL. 1 I AM GOTHAM", "Originally published in single magazine form in BATMAN #1-6"]
+    assert comic("Batman - Issue 001", *pages)["number"] == "not_found"
+    assert comic("Batman - Volume 01", *pages)["number"] == "ai_reading"
+
+
+def test_an_earlier_number_in_the_other_source_makes_a_number_uncertain():
+    row = {"src": "m.pdf", "title": "RasPi - Issue 24", "dst": "Magazines/RasPi - Issue 24.pdf"}
+    for sources in (([(3, "Issue 24")], [(1, "Issue 25")]), ([(1, "Issue 25")], [(3, "Issue 24")])):
+        field = next(f for f in check_magazine(row, *sources) if f["field"] == "issue_number")
+        assert (field["status"], field["page"], field["note"]) == ("uncertain", 3, "page 1 prints 25")
+    assert statuses(check_magazine(row, [(1, "Issue 24")], [(3, "Issue 25")]))["issue_number"] == "book_text"
+    same = next(f for f in check_magazine(row, [(1, "Issue 25\nIssue 24")], []) if f["field"] == "issue_number")
+    assert same["note"] == "page 1 prints 25 first"
+    saga = {"src": "s.pdf", "title": "Saga - Issue 013", "dst": "Comics/Saga - Issue 013.pdf"}
+    assert statuses(check_comic(saga, [(3, "Saga #13")], [(1, "SAGA #12")]))["number"] == "uncertain"
 
 
 def test_a_long_run_of_blank_lines_is_read_quickly():

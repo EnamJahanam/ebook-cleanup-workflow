@@ -106,14 +106,32 @@ def _magazine_clue(value: str) -> bool:
 FULL_DATE = re.compile(rf"\b(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+)?({'|'.join(MONTHS)})\s+"
                        rf"(?:(\d{{1,2}})(?:st|nd|rd|th)?,?\s+)?((?:19|20)\d{{2}})\b", re.I)
 YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+# What stands before an issue number, and a number or a price that can stand before a month without being its day.
+ISSUE_LABEL = r"\bissues?(?:\s*(?:number|no\.?))?(?:\s*[:#])?\s*"
+NUMBER_LABEL = r"\b(?:number|no\.?)(?:\s*[:#])?\s*|#"
+LABELLED = re.compile(rf"(?:{ISSUE_LABEL}|{NUMBER_LABEL}|\bvol(?:ume|\.)?\s*)(\d{{1,5}})\b"
+                      r"(?:(?:\s*[/&]\s*|[\u2010-\u2015-])(\d{1,5})\b)?|[$\u00a3\u20ac]\s*\d+(?:[.,]\d+)?", re.I)
+
+
+def join_thousands(text: str) -> str:
+    return re.sub(r"\b\d{1,3}(?:,\d{3})+\b", lambda match: match[0].replace(",", ""), text)
+
+
+def without_labelled(text: str) -> str:
+    """The text without issue and volume numbers and prices, so that ISSUE 25 MAY 2016 gives no day.
+    The second number goes too when it makes a double issue, 25/26."""
+    return LABELLED.sub(lambda match: f" {match[2]} " if match[2] and int(match[2]) != int(match[1]) + 1 else " ", text)
+
+
 ISSUE_FIELDS = ("masthead", "issue number", "year", "month", "day", "region")
 
 
 def issue_fields(value: str) -> dict:
     """Parse one raw issue clue. A field the clue does not state is None."""
+    value = join_thousands(value)
     name = normalize_magazine(value)
     number = ISSUE.search(value)
-    date = FULL_DATE.search(value)
+    date = FULL_DATE.search(without_labelled(value))
     year = date[4] if date else (YEAR.search(value) or [None, None])[1]
     region = ISSUE_COUNTRY.search(name)
     in_name = ISSUE.search(name)
