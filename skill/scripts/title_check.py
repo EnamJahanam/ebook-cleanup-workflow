@@ -52,6 +52,8 @@ class Hit(NamedTuple):
     line: str = ""
     note: str = ""
     proven: bool = True
+    above: str = ""         # the printed lines beside a proven title, which show a title cut at a line end
+    below: str = ""
 
 
 LOOSE = "the printed spelling differs"
@@ -147,6 +149,14 @@ def _printed(text: str, first: Word, last: Word) -> str:
     return " / ".join(line.strip() for line in text[low:high].split("\n") if line.strip())[:SHOWN]
 
 
+def _lines_beside(text: str, first: Word, last: Word) -> tuple[str, str]:
+    """The nearest nonblank lines above and below the lines that hold first to last, cut when they are long.
+    The end of the line above and the start of the line below are kept: a cut title goes on there."""
+    above = text[:first.start].rpartition("\n")[0].rstrip().rpartition("\n")[2].strip()
+    below = text[last.end:].partition("\n")[2].lstrip().partition("\n")[0].strip()
+    return above[-SHOWN:], below[:SHOWN]
+
+
 def _loose(text: str) -> str:
     """The same text with ordinary typesetting differences removed."""
     text = re.sub(r"(\w)[-\u2010\u00ad][ \t]*\n[ \t]*(\w)", r"\1\2", _lines(text))  # a word broken over two lines
@@ -162,12 +172,13 @@ def _loose(text: str) -> str:
 PART, NUMBERED, WHOLE = range(3)
 
 
-def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple[int, str] | None:
-    """(how, printed line) for the best occurrence of the title on one page, or None. PART is only part of a
-    longer phrase, such as The Art in The Art of Electronics. NUMBERED has a number beside it, such as Catch 22."""
+def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple[int, str, str, str] | None:
+    """(how, printed line, line above, line below) for the best occurrence of the title on one page, or None.
+    PART is only part of a longer phrase, such as The Art in The Art of Electronics. NUMBERED has a number beside
+    it, such as Catch 22."""
     key = text_key(title)
     if _no_space_script(key):
-        return (WHOLE, "") if find_run(title, [(0, text)]) is not None else None
+        return (WHOLE, "", "", "") if find_run(title, [(0, text)]) is not None else None
     want, words = [word.text for word in _words(title)], _words(text)
     own_subtitle = [word.text for word in _words(subtitle)]
     beside = BESIDE | {word for name in authors for word in text_key(name).split()}
@@ -206,7 +217,8 @@ def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple
         end = at + len(want)
         how = min(before(at), after(end))
         if best is None or how > best[0]:
-            best = how, _printed(text, words[at], words[end - 1])
+            best = (how, _printed(text, words[at], words[end - 1]),
+                    *_lines_beside(text, words[at], words[end - 1]))
         if how == WHOLE:
             break
     return best
@@ -247,7 +259,7 @@ def title_finder(authors: list[str], front: int, subtitle: str = ""):
                 found, note = loose, LOOSE
         if found is None:
             return None
-        how, line = found
+        how, line, above, below = found
         if text_key(title) in GENERIC:
             return Hit(number, line, "too general to prove a title", False)
         if how == PART:
@@ -256,7 +268,7 @@ def title_finder(authors: list[str], front: int, subtitle: str = ""):
             return Hit(number, line, "printed only beside a number", False)
         if number > front:
             return Hit(number, line, "printed only after the front pages", False)
-        return Hit(number, line, note)
+        return Hit(number, line, note, above=above, below=below)
 
     def find(title: str, pages: list[Page]) -> Hit | None:
         own, others = [], []
@@ -303,13 +315,17 @@ CREDIT = re.compile(
 
 # An Introduction, or A Gentle Introduction, is a common subtitle. It is a credit only after with, and, or a comma
 # that does not follow the book's title, which stands as points in the lines before a name. A new introduction is
-# always a credit: a reissued classic prints it on the cover.
-SUBTITLE = re.compile(r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\ban?\s+(?!new\b)(?:(?:very\s+)?[\w-]+\s+)?introduction\b", re.I)
+# always a credit: a reissued classic prints it on the cover. Introduction to, as in A Beginner's Introduction to
+# Programming, follows the same rule, with a few words between with, and or new and the introduction.
+SUBTITLE = re.compile(
+    r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\ban?\s+(?!new\b)(?:(?:very\s+)?[\w-]+\s+)?introduction\b|"
+    r"(\b(?:with|and|new)\s+(?:[\w'\u2019-]+\s+){0,4}|(?:&\s*|(?<!\.),\s*)(?:an?\s+(?:[\w'\u2019-]+\s+){0,3})?)"
+    r"introduction\s+to\b|\bintroduction\s+to\b", re.I)
 
 
 def _helps(lead: str) -> bool:
     """Whether the lines before a name credit it as translator, foreword writer or designer."""
-    credit = CREDIT.search(SUBTITLE.sub(lambda match: match[0] if match[1] else ".", lead))
+    credit = CREDIT.search(SUBTITLE.sub(lambda match: match[0] if match[1] or match[2] else ".", lead))
     return bool(credit and credit[1].lower() != "edited")
 
 
@@ -436,7 +452,7 @@ def _author_on(name: str, number: int, text: str, title: str) -> Hit | None:
         if not clear:
             problem = "printed only as part of a longer name"
         elif _helps(lead):
-            problem = "printed only as translator, foreword writer or designer"
+            problem = "printed after words such as translated, introduction, notes or cover"
         elif _quoted(before, above, title):
             problem = "printed only as the source of a quotation"
         else:
@@ -480,7 +496,7 @@ def locate(finder, value: str, book_text: list[Page], read_text: list[Page]) -> 
             found = {"status": source if hit.proven else "uncertain", "page": hit.page}
             if not hit.proven:
                 found["source"] = source
-            return {**found, **{key: value for key, value in (("line", hit.line), ("note", hit.note)) if value}}
+            return {**found, **{key: value for key in ("line", "note", "above", "below") if (value := getattr(hit, key))}}
     return {"status": "not_found", "page": None}
 
 
@@ -490,6 +506,16 @@ def _field(field: str, value: str, found: dict) -> dict:
 
 def _stem(row: dict) -> str:
     return PurePosixPath(str(row.get("dst", "")).replace("\\", "/")).stem
+
+
+def _file_name(stem: str, problem: str) -> dict:
+    result = {"field": "file_name", "value": stem, "status": "differs" if problem else "matches"}
+    return {**result, "note": problem} if problem else result
+
+
+def _same_file_name(title: str, stem: str) -> dict:
+    """The file name of a magazine or comic, which must equal its title."""
+    return _file_name(stem, "" if text_key(title) == text_key(stem) else "the name is not the same as the title")
 
 
 def _title_parts(row: dict) -> tuple[str, str]:
@@ -547,12 +573,12 @@ def check_book(row: dict, book_text: list[Page], read_text: list[Page]) -> list[
     stem = _stem(row)
     name_page = [(0, stem)]
     extra = _name_words(row)
-    matches = not extra and find_run(main_title, name_page) is not None and (
-        not names or any(find_run(" ".join(text_key(name).split()), name_page) is not None for name in names))
-    result = {"field": "file_name", "value": stem, "status": "matches" if matches else "differs"}
-    if extra:
-        result["note"] = f"words not in the title or authors: {' '.join(extra)}"
-    fields.append(result)
+    problems = [f"words not in the title or authors: {' '.join(extra)}"] if extra else []
+    if find_run(main_title, name_page) is None:
+        problems.append("the name does not hold the whole main title")
+    if names and all(find_run(" ".join(text_key(name).split()), name_page) is None for name in names):
+        problems.append("no author in the name")
+    fields.append(_file_name(stem, "; ".join(problems)))
     return fields
 
 
@@ -744,9 +770,7 @@ def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> l
         words = " ".join(rest)
         fields.append(_field("other_words", words, locate(_all_words, words, book_text, read_text)))
     fields.extend(_author_fields(row, book_text, read_text))
-    stem = _stem(row)
-    fields.append({"field": "file_name", "value": stem,
-                   "status": "matches" if text_key(title) == text_key(stem) else "differs"})
+    fields.append(_same_file_name(title, _stem(row)))
     return fields
 
 
@@ -804,9 +828,7 @@ def check_comic(row: dict, book_text: list[Page], read_text: list[Page]) -> list
         fields.append(_field("year", str(parts["year"]), locate(
             _year_finder(parts["year"]), str(parts["year"]), book_text, read_text)))
     fields.extend(_author_fields(row, book_text, read_text))
-    stem = _stem(row)
-    fields.append({"field": "file_name", "value": stem,
-                   "status": "matches" if text_key(title) == text_key(stem) else "differs"})
+    fields.append(_same_file_name(title, _stem(row)))
     return fields
 
 

@@ -351,6 +351,24 @@ def held_run(tmp_path, mode, unreadable=False):
     return r
 
 
+@pytest.mark.parametrize("mode, held, note", [
+    ("archive", 1, "NOTE: 1 held file blocks archiving of every original."),
+    ("archive", 2, "NOTE: 2 held files block archiving of every original."),
+    ("archive", 0, ""), ("retain", 1, "")])
+def test_preview_warns_of_a_held_file_in_archive_mode(tmp_path, mode, held, note):
+    r = Run(tmp_path, "held", mode, others=("b.pdf", "c.pdf"))
+    rows = read(r.man)
+    for row in rows[:held]:
+        row.update(action="hold", dst="", reason="Cannot be read")
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    lines = call(preview, "--run-dir", r.run)[1].splitlines()
+    record = read(r.run / "preview.json")
+    page = (r.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    assert [line for line in lines if line.startswith("NOTE")] == ([note] if note else [])
+    assert (f"<p>{note}</p>" in page) if note else "NOTE:" not in page
+    assert record["conflicts"] == [] and "held file" not in json.dumps(record["payload"])
+
+
 @pytest.mark.parametrize("mode", ["retain", "archive"])
 def test_s4_a_held_file_stops_only_an_archive_run(tmp_path, mode):
     r = held_run(tmp_path, mode)

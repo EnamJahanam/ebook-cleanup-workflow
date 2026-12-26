@@ -306,6 +306,14 @@ def preview(directory, config, manifest):
             "conflicts": conflicts, "space": list(budgets.values()), "rows": diagnostics}
 
 
+def held_note(record):
+    """The warning that held files stop an archive run, or an empty string."""
+    held = record["counts"].get("hold", 0)
+    if not held or record["payload"]["config"]["archive_mode"] != "archive":
+        return ""
+    return f"NOTE: {held} held file{'s block' if held > 1 else ' blocks'} archiving of every original."
+
+
 def html_preview(record, run_dir=None):
     def escape(value):
         return html.escape(str(value), quote=True)
@@ -327,6 +335,9 @@ def html_preview(record, run_dir=None):
                 result += f' ({field["note"]})'
             if field.get("line"):
                 result += f': "{field["line"]}"'
+            for side in ("above", "below"):
+                if field.get(side):
+                    result += f', line {side} "{field[side]}"'
             label = str(field.get("field", "")).replace("_", " ")
             line = '{} "{}": {}'.format(label, field.get("value", ""), result)
             lines.append(f"<li>{escape(line)}</li>")
@@ -394,6 +405,7 @@ def html_preview(record, run_dir=None):
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
+    note = f"<p>{escape(held_note(record))}</p>" if held_note(record) else ""
     # Only the digest-bound configuration, so the roots shown are the roots approved.
     config = record["payload"]["config"]
     archive = (escape(config["done"]) if config["archive_mode"] == "archive" and config.get("done")
@@ -410,6 +422,7 @@ def html_preview(record, run_dir=None):
         '.page{margin-top:.5rem}</style><h1>Cleanup preview</h1>'
         f'<p>Plan <code>{escape(record["digest"])}</code></p>{roots}'
         f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
+        f'{note}'
         f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'
         '<table><thead><tr><th>Source</th><th>Action</th><th>Output</th><th>Before</th><th>Proposed</th>'
         '<th>Evidence</th><th>Original after cleanup</th></tr></thead><tbody>'
@@ -468,6 +481,8 @@ def main(argv=None):
             save_json(current, directory / "preview.json")
             page.publish(html_preview(current, directory))
         announce(f"Plan {current['digest']} · {len(current['rows'])} entries")
+        if note := held_note(current):
+            announce(note)
         for problem in current["conflicts"]:
             announce(f"FAIL: {problem}")
         return int(bool(current["conflicts"]))

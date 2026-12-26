@@ -23,7 +23,7 @@ from test_metadata_epub import CONTAINER, make_epub
 from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
                          find_author, find_phrase, find_run, is_checked, locate, pdf_pages_text, readings,
-                         title_finder, unproven, LOOSE)
+                         title_finder, unproven, Hit, LOOSE)
 
 COVER = [(1, "cover"), (2, "THE ART OF\nElectronics\nThird Edition\nPaul Horowitz")]
 
@@ -132,7 +132,7 @@ def test_an_author_printed_in_a_usual_form(name, page, note):
 
 NUMBER, OTHER_ORDER = "printed only beside a number", "printed in the other order"
 LONGER_NAME, QUOTED = "printed only as part of a longer name", "printed only as the source of a quotation"
-HELPER = "printed only as translator, foreword writer or designer"
+HELPER = "printed after words such as translated, introduction, notes or cover"
 SPELLING = "the printed spelling differs"
 
 
@@ -198,7 +198,10 @@ def test_an_author_who_is_only_part_of_what_is_printed(name, page, note):
     ("Jane Doe", "Foreword by Dr. Jane Doe"), ("Jane Doe", "Introduction by Jane Doe"),
     ("Jane Doe", "With a short introduction\nby Jane Doe"), ("Jane Doe", "Notes and an introduction by Jane Doe"),
     ("Jane Doe", "With a new introduction by Jane Doe"), ("Jane Doe", "A new introduction by Jane Doe"),
-    ("Jane Doe", "featuring a new introduction by Jane Doe")])
+    ("Jane Doe", "featuring a new introduction by Jane Doe"),
+    *(("Jane Doe", f"{lead}ntroduction to the text by Jane Doe") for lead in (
+        "With an i", "With a short critical i", "With critical i", "Notes and i", "Notes & i", "Translated by Ann Lee, i",
+        "Translated by Ann Lee, a short critical i", "A new i", "A new  i"))])
 def test_a_translator_or_foreword_writer_in_any_layout(name, page):
     assert author(name, page) == ("uncertain", HELPER)
 
@@ -216,7 +219,10 @@ def test_a_role_word_in_the_title_names_no_translator(value, page):
     "ETHICS: A SHORT INTRODUCTION\nBy Jane Doe", "ETHICS\nA Very Short Introduction\nby Jane Doe",
     "ETHICS\nA Brief Introduction\nby Jane Doe", "ETHICS\nA Critical Introduction\nby Jane Doe",
     "LOGIC\nA Practical Introduction\nby Jane Doe", "LOGIC\nA GENTLE INTRODUCTION BY JANE DOE",
-    "LOGIC, AN INTRODUCTION\nby Jane Doe"])
+    "LOGIC, AN INTRODUCTION\nby Jane Doe", "LOGIC\nA Beginner's Introduction to Reasoning\nby Jane Doe",
+    "LOGIC\nA Beginner\u2019s Introduction\nto Reasoning\nby Jane Doe", "LOGIC\nIntroduction to Reasoning\nby Jane Doe",
+    "LOGIC\nA Hands-On, Project-Based Introduction to Reasoning\nby Jane Doe",
+    "LOGIC, A BEGINNER'S INTRODUCTION TO REASONING\nby Jane Doe"])
 def test_an_introduction_as_a_subtitle_names_no_helper(page):
     assert author("Jane Doe", page, "Logic") == ("book_text", "")
 
@@ -304,6 +310,20 @@ def test_the_printed_line_shown_always_holds_the_match():
         assert found.proven and "Dune" in found.line and len(found.line) <= 160
 
 
+@pytest.mark.parametrize("value, page, beside", [
+    ("Dune", "DUNE\nMESSIAH", {"below": "MESSIAH"}), ("Gatsby", "THE GREAT\nGATSBY", {"above": "THE GREAT"}),
+    ("Dune", "Frank Herbert\n \n\n  DUNE\n\n\t\n  MESSIAH  \n1969", {"above": "Frank Herbert", "below": "MESSIAH"}),
+    ("The Lord of the Rings", "The Lord of the Rings\nThe Two Towers", {"below": "The Two Towers"}),
+    ("The Two Towers", "The Lord of the Rings\nThe Two Towers", {"above": "The Lord of the Rings"}),
+    ("The Two Towers", "Tolkien\nThe Two\nTowers\n1954", {"above": "Tolkien", "below": "1954"}),
+    ("Dune", "D U N E\nMESSIAH", {"below": "MESSIAH"}), ("Dune", "DUNE", {}), ("Dune", "\n \nDUNE\n \n", {}),
+    ("Dune", f"{'a' * 300}bc\nDUNE\nde{'f' * 300}", {"above": "a" * 158 + "bc", "below": "de" + "f" * 158})])
+def test_the_lines_above_and_below_a_proven_title_are_shown(value, page, beside):
+    found = locate(title_finder([], 10), value, [(1, page)], [])
+    assert found["status"] == "book_text"
+    assert {key: found[key] for key in ("above", "below") if key in found} == beside
+
+
 def file_name(value, authors, stem):
     return check_book({"src": "a.pdf", "title": value, "authors": authors, "dst": f"Books/{stem}.pdf"}, [], [])[-1]
 
@@ -312,6 +332,11 @@ def test_a_file_name_may_hold_nothing_else():
     wrong = file_name("Dune", ["Frank Herbert"], "Frank Herbert - Dune Messiah 2nd Edition")
     assert wrong["status"] == "differs" and wrong["note"] == "words not in the title or authors: messiah 2nd edition"
     assert file_name("Dune", ["Frank Herbert"], "Frank Herbert & Wrong Man - Dune")["status"] == "differs"
+    short, nobody = "the name does not hold the whole main title", "no author in the name"
+    for stem, note in (("Frank Herbert - Dune", short), ("Dune Messiah", nobody), ("Dune", f"{short}; {nobody}"),
+                       ("Dune Two", f"words not in the title or authors: two; {short}; {nobody}")):
+        assert file_name("Dune Messiah", ["Frank Herbert"], stem)["note"] == note
+    assert "note" not in file_name("Dune", ["Frank Herbert"], "Frank Herbert - Dune")
     for value, names, stem in (("Rome: A History", ["Ann Bee", "Carl Dee"], "Ann Bee & Carl Dee - Rome - A History"),
                                ("Rome: A History", ["Ann Bee", "Carl Dee"], "Ann Bee et al - Rome"),
                                ("War & Peace", ["Leo Tolstoy"], "Leo Tolstoy - War & Peace")):
@@ -328,7 +353,7 @@ def test_a_title_whose_hyphen_is_a_soft_hyphen(value, page):
 
 def test_an_author_or_phrase_whose_hyphen_is_a_soft_hyphen():
     assert author("Jean-Paul Sartre", "Jean\u00adPaul Sartre") == ("book_text", "the printed spelling differs")
-    assert find_phrase("Self-Help", [(2, "Self\u00adHelp")]) == (2, "", "the printed spelling differs", True)
+    assert find_phrase("Self-Help", [(2, "Self\u00adHelp")]) == Hit(2, "", "the printed spelling differs")
 
 
 def test_a_book_printed_with_soft_hyphens_is_proven():
@@ -671,7 +696,8 @@ def test_a_long_run_of_blank_lines_is_read_quickly():
 def test_a_magazine_or_comic_file_name_may_hold_nothing_else(check, folder, name):
     row = {"src": "a.pdf", "title": name, "dst": f"{folder}/{name}.pdf"}
     assert check(row, [], [])[-1]["status"] == "matches"
-    assert check(dict(row, dst=f"{folder}/{name} Wrong.pdf"), [], [])[-1]["status"] == "differs"
+    wrong = check(dict(row, dst=f"{folder}/{name} Wrong.pdf"), [], [])[-1]
+    assert (wrong["status"], wrong["note"]) == ("differs", "the name is not the same as the title")
 
 
 def test_check_row_picks_the_kind_and_skips_other_rows():
@@ -831,6 +857,20 @@ def test_an_approval_made_before_this_change_still_applies(tmp_path):
     run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author"); run.approve()
     approval = read(run.run / "approved.json")
     del approval["payload"]["title_checks"]                     # what an older version recorded
+    approval["digest"] = plan_digest(approval["payload"])
+    (run.run / "approved.json").write_text(json.dumps(approval), encoding="utf-8")
+    call(apply, run.man)
+    assert run.dst.is_file()
+
+
+def test_an_approval_without_the_lines_beside_a_title_renders_and_applies(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="Dune\n<i>Messiah</i>\nSome Author"); run.approve()
+    record, approval = read(run.run / "preview.json"), read(run.run / "approved.json")
+    assert (": found in book text, page 1: &quot;Dune&quot;, line below &quot;&lt;i&gt;Messiah&lt;/i&gt;&quot;</li>"
+            in html_preview(record))
+    for check in (record["rows"][0]["title_check"], approval["payload"]["title_checks"][0]):
+        del check["fields"][0]["below"]                         # what an older version recorded
+    assert ": found in book text, page 1: &quot;Dune&quot;</li>" in html_preview(record)
     approval["digest"] = plan_digest(approval["payload"])
     (run.run / "approved.json").write_text(json.dumps(approval), encoding="utf-8")
     call(apply, run.man)
@@ -1625,9 +1665,9 @@ def test_an_error_in_the_effects_of_one_row_is_a_conflict_that_names_the_file(tm
 
 @pytest.mark.parametrize("name", ["Jane Doe", "Smith & Sons", "Jane Doe; Bob Ray"])
 def test_a_kept_author_is_checked_beside_the_title_of_the_row(name):
-    row = {"src": "a.pdf", "dst": "Books/A.pdf", "action": "clean", "title": "Introduction to Algorithms", "author": ""}
+    row = {"src": "a.pdf", "dst": "Books/A.pdf", "action": "clean", "title": "Notes from Underground", "author": ""}
     # The title page names the authors apart, so a value with two names is proven only by its parts.
-    pages = [(number, f"INTRODUCTION TO\nALGORITHMS\nby {part}") for number, part in enumerate(name.split("; "), 1)]
+    pages = [(number, f"NOTES FROM\nUNDERGROUND\nby {part}") for number, part in enumerate(name.split("; "), 1)]
 
     def missing(title):
         fields = check_row(dict(row, title=title), pages, [], [name])["fields"]
