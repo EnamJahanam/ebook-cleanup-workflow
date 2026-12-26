@@ -214,6 +214,7 @@ def test_a_role_word_in_the_title_names_no_translator(value, page):
     "POLITICAL PHILOSOPHY\nAn Introduction\nby Jane Doe", "LOGIC\nAN INTRODUCTION BY JANE DOE",
     "ETHICS: A SHORT INTRODUCTION\nBy Jane Doe", "ETHICS\nA Very Short Introduction\nby Jane Doe",
     "ETHICS\nA Brief Introduction\nby Jane Doe", "ETHICS\nA Critical Introduction\nby Jane Doe",
+    "LOGIC\nA Practical Introduction\nby Jane Doe", "LOGIC\nA GENTLE INTRODUCTION BY JANE DOE",
     "LOGIC, AN INTRODUCTION\nby Jane Doe"])
 def test_an_introduction_as_a_subtitle_names_no_helper(page):
     assert author("Jane Doe", page, "Logic") == ("book_text", "")
@@ -254,6 +255,7 @@ def test_a_title_may_be_followed_by_its_own_subtitle(value, subtitle, page):
     ("The Other Books of Moses", "THE OTHER BOOKS OF MOSES"), ("Selected Novels", "SELECTED NOVELS\nby Jane Roe"),
     ("Dune", "DUNE\n\nTo my parents"), ("Dune", "DUNE\n\nFor Anna"), ("Dune", "DUNE\n\nThe first book of the series"),
     ("Dune", "Dune, Frank Herbert"), ("Emma", "Emma, 2nd Edition"), ("Emma", "EMMA,\na novel"), ("Dune", "DUNE, 1965"),
+    ("Walden", "WALDEN,\nOR LIFE IN THE WOODS"), ("Candide", "CANDIDE, OR OPTIMISM"),
     ("Dune", "DUNE,\nby Frank Herbert"), ("Dune", "DUNE,"), ("Rome", "ROME: LATIN AND GREEK"),
     ("Emma", "The heroine is also in love\nEMMA"), ("Emma", "This book is also available as an ebook\nEMMA"),
     ("Dune", "DUNE 40th Anniversary Edition"), ("Emma", "Emma Revised Edition"), ("Emma", "Emma Third Revised Edition"),
@@ -366,8 +368,9 @@ def test_a_title_that_is_itself_a_marker_is_read_quickly():
     assert time.monotonic() - started < 5            # 0.3 s, or 10 s if each marker is compared with each title
 
 
-def test_a_long_list_of_translators_is_read_quickly():
-    page = f"translated by {'a  ,  ' * 40}x\nJane Doe"
+@pytest.mark.parametrize("names", ["a  ,  " * 40 + "x", "Roland " * 40 + ".", "Roland " * 5000 + "."])
+def test_a_long_list_of_translators_is_read_quickly(names):
+    page = f"translated by {names}\nJane Doe"
     started = time.monotonic()
     assert author("Jane Doe", page) == ("book_text", "")
     assert time.monotonic() - started < 5

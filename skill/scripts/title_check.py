@@ -193,7 +193,8 @@ def _title_on(title: str, text: str, authors: list[str], subtitle: str) -> tuple
         if words[at].joined or comma or want[-1] in JOINERS:
             if following[:2] == ["a", "novel"]:
                 return after(at + 2)
-            if EDITION.match(" ".join(following)) or (comma and following[0].isdecimal()):
+            if EDITION.match(" ".join(following)) or (
+                    comma and (following[0].isdecimal() or following[0] == "or")):      # WALDEN, OR LIFE IN THE WOODS
                 return WHOLE
             return joined_word(words[at])
         blank = re.search(r"\n\s*\n", words[at].gap)
@@ -296,14 +297,13 @@ CREDIT = re.compile(
     r"\b(edited|translated|translation|translator|foreword|preface|introduction|afterword|notes|annotated|cover|designed)\b"
     r"(?:(?!\bby\b)[^.:;])*\bby\b\W*"
     # Earlier names. Each part starts and ends in one way only, so a long list is still read in one pass.
-    r"(?:(?=\w)(?:(?!\b(?:and|by)\b)[^.,:;&\n]|(?<=\b\w)\.)+(?:\n\s*)?(?:,\s*and\b|,|&|and\b)\s*)*"
+    r"(?:(?=\w)(?:(?!\b(?:and|by)\b)[^.,:;&\n]|(?<=\b\w)\.)+(?:\n\s*)?(?:,\s*\band\b|,|&|\band\b)\s*)*"
     r"(?:(?:dr|prof|professor|sir|rev|mrs?|ms)\b\.?\s*)?$", re.I)
 
 
-# An Introduction is a common subtitle. It is a credit only after with, and, or a comma that does not follow the
+# An Introduction, or A Gentle Introduction, is a common subtitle. It is a credit only after with, and, or a comma that does not follow the
 # book's title, which stands as points in the lines before a name.
-SUBTITLE = re.compile(r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\b(?:an|a\s+(?:very\s+)?(?:short|brief|critical))\s+introduction\b",
-                      re.I)
+SUBTITLE = re.compile(r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\ban?\s+(?:(?:very\s+)?[\w-]+\s+)?introduction\b", re.I)
 
 
 def _helps(lead: str) -> bool:
