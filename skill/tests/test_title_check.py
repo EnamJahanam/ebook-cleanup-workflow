@@ -1,4 +1,5 @@
 import json
+import time
 import zipfile
 
 import pymupdf
@@ -17,9 +18,15 @@ from run_state import plan_digest
 from test_metadata_epub import CONTAINER, make_epub
 from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
-                         find_run, find_words, is_checked, pdf_pages_text, readings, unproven)
+                         find_author, find_phrase, find_run, is_checked, locate, pdf_pages_text, readings,
+                         title_finder, unproven)
 
 COVER = [(1, "cover"), (2, "THE ART OF\nElectronics\nThird Edition\nPaul Horowitz")]
+
+
+def find_words(name, pages):
+    hit = find_author(name, pages)
+    return hit.page if hit and hit.proven else None
 
 
 def test_title_found_across_line_break_and_case():
@@ -45,6 +52,133 @@ def test_author_words_in_any_order():
     assert find_words("J. R. R. Tolkien", [(3, "by JRR Tolkien")]) == 3
     assert find_words("John Smith", [(1, "John"), (2, "Smith")]) is None
     assert find_words("X", [(1, "X marks the spot")]) is None
+
+
+def title(value, *pages, authors=("Frank Herbert",), front=10):
+    found = locate(title_finder(list(authors), front), value, list(pages), [])
+    return found["status"], found.get("note", "")
+
+
+LONGER, OTHERS, LATER = ("printed only inside a longer phrase", "printed only in a list of other books",
+                         "printed only after the front pages")
+
+
+@pytest.mark.parametrize("value, pages, note", [
+    ("Dune Messiah", [(1, "DUNE\nFrank Herbert"), (2, "Copyright\nAlso by Frank Herbert\nDune Messiah")], OTHERS),
+    ("Dune Messiah", [(1, "DUNE"), (400, "Dune Messiah\nby Frank Herbert")], LATER),
+    ("Dune", [(11, "DUNE")], LATER),
+    ("The Art", [(1, "THE ART OF\nElectronics")], LONGER),
+    ("The Art", [(1, "The Art\nof Electronics")], LONGER),
+    ("Dune", [(1, "DUNE MESSIAH\nFrank Herbert")], LONGER),
+    ("Hobbit", [(1, "THE\nHOBBIT")], LONGER),
+    ("Introduction", [(3, "Contents\nIntroduction 1")], "too general to prove a title")])
+def test_a_title_that_is_printed_but_proves_nothing(value, pages, note):
+    assert title(value, *pages) == ("uncertain", note)
+
+
+@pytest.mark.parametrize("value, page", [
+    ("Dune", "DUNE\nFrank Herbert"), ("Dune", "Dune by Frank Herbert"), ("Dune", "24 DUNE\ntext"),
+    ("Dune", "DUNE\nAlso by Frank Herbert\nDune Messiah"), ("The Hobbit", "THE HOBBIT\nor There and Back Again"),
+    ("Gone with the Wind", "GONE\nWITH THE\nWIND"), ("Rome: A History", "ROME: A HISTORY"),
+    ("The Art of Electronics", "The Art of Electronics Third Edition"), ("Ender's Game", "Ender\u2019s Game"),
+    ("Programming in C++", "Programming\nin C++"), ("\u6771\u4eac", "\u6771\u4eac\u306e\u672c"),
+    ("\u0412\u043e\u0439\u043d\u0430 \u0438 \u043c\u0438\u0440", "\u0412\u041e\u0419\u041d\u0410 \u0418 \u041c\u0418\u0420"),
+    ("The Encyclopedia", "The Ency\u00adclo\u00adpedia"), ("Dune", "DUNE")])
+def test_a_title_printed_as_a_whole(value, page):
+    assert title(value, (10, page)) == ("book_text", "")
+
+
+@pytest.mark.parametrize("value, page", [
+    ("The Art of Electronics", "The Art of Elec-\ntronics"), ("Dune", "D U N E"),
+    ("War & Peace", "WAR AND PEACE"), ("L'\u00c9tranger", "L'ETRANGER")])
+def test_a_title_printed_with_another_spelling(value, page):
+    assert title(value, (1, page)) == ("book_text", "the printed spelling differs")
+
+
+def author(name, page):
+    found = locate(find_author, name, [(1, page)], [])
+    return found["status"], found.get("note", "")
+
+
+@pytest.mark.parametrize("name, page, status", [
+    ("John Smith", "Mary Smith and John Brown", "not_found"), ("John Smith", "Mary Smith, John Brown", "not_found"),
+    ("John Smith", "Mary Smith\nJohn Brown", "not_found"), ("Q. Herbert", "DUNE\nFrank Herbert", "not_found"),
+    ("Neil Gaiman", "Praise for the book\nNeil Gaiman, author of Stardust", "not_found"),
+    ("Stephen King", "THE RITUAL\nA triumph, Stephen King", "uncertain"),
+    ("Stephen King", "\u201cA triumph\u201d\n\u2014 Stephen King", "uncertain")])
+def test_an_author_who_is_not_the_author(name, page, status):
+    assert author(name, page)[0] == status
+
+
+@pytest.mark.parametrize("name, page, note", [
+    ("John Smith", "SMITH, John", ""), ("John Smith", "JOHN\nSMITH", ""), ("John Smith", "John Q. Smith", ""),
+    ("John Smith", "John Adam Smith", ""), ("John Q. Smith", "John Smith", ""), ("Herbert, Frank", "Frank Herbert", ""),
+    ("J. R. R. Tolkien", "J.R.R. TOLKIEN", ""), ("J. R. R. Tolkien", "John Ronald Reuel Tolkien", ""),
+    ("Winfield Hill", "Paul Horowitz, Winfield Hill", ""), ("Frank Herbert", "Dune, Frank Herbert", ""),
+    ("Martin Luther King, Jr.", "Martin Luther King, Jr.", ""), ("Voltaire", "CANDIDE\nVoltaire", ""),
+    ("Ursula K. Le Guin", "URSULA K. LE GUIN", ""), ("Research & Development Council", "Research & Development Council", ""),
+    ("Paul Horowitz", "P. Horowitz", "printed with initials"),
+    ("Paul Horowitz", "Paul Horowitz\u00b9, Winfield Hill\u00b2", "the printed spelling differs"),
+    ("J\u00f6rg M\u00fcller", "JORG MULLER", "the printed spelling differs")])
+def test_an_author_printed_in_a_usual_form(name, page, note):
+    assert author(name, page) == ("book_text", note)
+
+
+def file_name(value, authors, stem):
+    return check_book({"src": "a.pdf", "title": value, "authors": authors, "dst": f"Books/{stem}.pdf"}, [], [])[-1]
+
+
+def test_a_file_name_may_hold_nothing_else():
+    wrong = file_name("Dune", ["Frank Herbert"], "Frank Herbert - Dune Messiah 2nd Edition")
+    assert wrong["status"] == "differs" and wrong["note"] == "words not in the title or authors: messiah 2nd edition"
+    assert file_name("Dune", ["Frank Herbert"], "Frank Herbert & Wrong Man - Dune")["status"] == "differs"
+    for value, names, stem in (("Rome: A History", ["Ann Bee", "Carl Dee"], "Ann Bee & Carl Dee - Rome - A History"),
+                               ("Rome: A History", ["Ann Bee", "Carl Dee"], "Ann Bee et al - Rome"),
+                               ("War & Peace", ["Leo Tolstoy"], "Leo Tolstoy - War & Peace")):
+        assert file_name(value, names, stem)["status"] == "matches", stem
+
+
+# Many PDF fonts give an ordinary visible hyphen as U+00AD, the soft hyphen.
+
+@pytest.mark.parametrize("value, page", [
+    ("Self-Help", "Self\u00adHelp"), ("The Encyclopedia", "The Ency\u00ad\nclopedia")])
+def test_a_title_whose_hyphen_is_a_soft_hyphen(value, page):
+    assert title(value, (1, page)) == ("book_text", "the printed spelling differs")
+
+
+def test_an_author_or_phrase_whose_hyphen_is_a_soft_hyphen():
+    assert author("Jean-Paul Sartre", "Jean\u00adPaul Sartre") == ("book_text", "the printed spelling differs")
+    assert find_phrase("Self-Help", [(2, "Self\u00adHelp")]) == (2, "", "the printed spelling differs", True)
+
+
+def test_a_book_printed_with_soft_hyphens_is_proven():
+    row = {"src": "a.pdf", "dst": "Books/Jean-Paul Sartre - Self-Help.pdf", "title": "Self-Help: A Well-Known Guide",
+           "authors": ["Jean-Paul Sartre"], "action": "clean"}
+    page = "Self\u00adHelp\nA Well\u00adKnown Guide\nJean\u00adPaul Sartre"
+    check = check_row(row, [(1, page)], [])
+    assert unproven(check) == [] and [f["field"] for f in check["fields"]] == ["title", "subtitle", "author", "file_name"]
+
+
+def test_a_proven_reading_wins_over_an_uncertain_match_in_the_book_text():
+    finder, book = title_finder(["Frank Herbert"], 10), [(1, "DUNE MESSIAH")]
+    assert locate(finder, "Dune", book, [(2, "DUNE")]) == {"status": "ai_reading", "page": 2, "line": "DUNE"}
+    assert locate(finder, "Dune", book, [(2, "DUNE MESSIAH")]) == {
+        "status": "uncertain", "page": 1, "source": "book_text", "line": "DUNE MESSIAH", "note": LONGER}
+    assert locate(finder, "Dune", [], [(2, "DUNE MESSIAH")])["source"] == "ai_reading"
+
+
+def test_a_long_section_that_repeats_the_title_is_read_quickly():
+    page = "a dune is\n" * 15000                                 # a whole book in one EPUB section
+    started = time.monotonic()
+    assert title("Dune", (1, page)) == ("uncertain", LONGER)
+    assert time.monotonic() - started < 5            # 0.2 s, or 19 s if each match splits the page again
+
+
+def test_only_the_first_five_epub_sections_are_front_pages():
+    row = {"src": "a.epub", "dst": "Books/Dune.epub", "title": "Dune", "action": "clean"}
+    assert unproven(check_row(row, [(5, "DUNE")], [])) == []
+    assert unproven(check_row(row, [(7, "DUNE")], [])) == [f"title ({LATER})"]
+    assert unproven(check_row(dict(row, src="a.pdf", dst="Books/Dune.pdf"), [(7, "DUNE")], [])) == []
 
 
 def test_book_fields_and_sources():
@@ -296,6 +430,23 @@ def test_preview_page_shows_pictures_results_and_readings(tmp_path):
     assert "Type: book" in page and "Author is on the spine only" in page
 
 
+def test_preview_page_shows_the_printed_line_escaped_and_an_uncertain_result(tmp_path):
+    run = Run(tmp_path, "r", title="Dune", body="x")
+    call(render_pages, run.src, "--source-path", run.row["src"], "--pages", "1", "-o", run.run / "pages")
+    edit(run, evidence=[{"source": "rendered_page", "page": 1, "text": "Dune <i>Messiah</i>\nSome Author"}])
+    record, _ = previewed(run, expect=1)
+    assert any(f"title ({LONGER})" in conflict for conflict in record["conflicts"])
+    edit(run, title_reason="Seen on the cover")                  # a reason settles it, as for not_found
+    record, _ = previewed(run)
+    page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    assert (f"title &quot;Dune&quot;: uncertain, page 1 ({LONGER}): "
+            "&quot;Dune &lt;i&gt;Messiah&lt;/i&gt;&quot;") in page
+    assert "author &quot;Some Author&quot;: found in AI page reading, page 1: &quot;Some Author&quot;" in page
+    assert "<i>" not in page
+    record["rows"][0]["title_check"]["fields"][0]["note"] = "<u>note</u>"
+    assert "(&lt;u&gt;note&lt;/u&gt;)" in html_preview(record) and "<u>" not in html_preview(record)
+
+
 def test_preview_page_renders_a_record_from_before_this_change():
     old = {"digest": "d", "counts": {}, "conflicts": [], "space": [],
            "payload": {"config": {"source": "s", "output": "o", "archive_mode": "retain", "done": None}},
@@ -391,6 +542,20 @@ def test_epub_title_must_be_in_the_visible_text(tmp_path):
 
 
 # Found by the review of the fixes above.
+
+def test_epub_title_listed_only_under_other_books_blocks_the_preview(tmp_path):
+    source, run = tmp_path / "src", tmp_path / "run"
+    source.mkdir()
+    book = epub_with_sections(source, ["<h1>DUNE</h1><p>Frank Herbert</p>",
+                                       "<p>Also by Frank Herbert</p><p>Dune Messiah</p>"])
+    call(inventory, source, "--run-dir", run, "--output-root", tmp_path / "out", "--archive-mode", "retain")
+    row = {"src": book.name, "dst": "Books/Frank Herbert - Dune Messiah.epub", "title": "Dune Messiah",
+           "authors": ["Frank Herbert"], "author": "Frank Herbert", "action": "clean", "reason": "x",
+           "source_sha256": read(run / "inventory.json")[0]["sha256"]}
+    (run / "manifest.json").write_text(json.dumps([row]), encoding="utf-8")
+    call(preview, "--run-dir", run, expect=1)
+    assert any(f"title ({OTHERS})" in conflict for conflict in read(run / "preview.json")["conflicts"])
+
 
 def test_magazine_words_beyond_masthead_date_and_issue_are_checked():
     name = "T3 - Totally Made Up Special - October 2016 (UK)"

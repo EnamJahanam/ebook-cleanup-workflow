@@ -225,12 +225,17 @@ def html_preview(record, run_dir=None):
     def check_lines(check):
         # Every key added by the title check is read with .get, so a preview.json from before it still renders.
         results = {"book_text": "found in book text", "ai_reading": "found in AI page reading",
-                   "not_found": "not found", "matches": "matches", "differs": "differs"}
+                   "uncertain": "uncertain", "not_found": "not found", "matches": "matches",
+                   "differs": "differs"}
         lines = []
         for field in (check or {}).get("fields", []):
             result = results.get(field.get("status"), str(field.get("status")))
-            if field.get("status") in ("book_text", "ai_reading"):
+            if field.get("status") in ("book_text", "ai_reading", "uncertain"):
                 result += f', page {field.get("page")}'
+            if field.get("note"):
+                result += f' ({field["note"]})'
+            if field.get("line"):
+                result += f': "{field["line"]}"'
             label = str(field.get("field", "")).replace("_", " ")
             line = '{} "{}": {}'.format(label, field.get("value", ""), result)
             lines.append(f"<li>{escape(line)}</li>")
