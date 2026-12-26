@@ -15,7 +15,7 @@ import lxml.html
 import lxml.html.defs
 import pymupdf
 
-from build_manifest import ISSUE, issue_fields
+from build_manifest import ISSUE, MONTHS, issue_fields
 from common import COMIC_FORMATS, edge_positions, text_key
 from epub_package import EpubPackage
 from metadata import split_creators
@@ -555,26 +555,65 @@ def check_book(row: dict, book_text: list[Page], read_text: list[Page]) -> list[
     return fields
 
 
+NEXT_ISSUE = re.compile(r"\bnext (?:issue|month|week|time)\b|^[ \t]*(?:coming )?next[ \t]*(?:[:!.\u2012-\u2015-].*)?$", re.I | re.M)
+ON_SALE = re.compile(r"\bon sale\b", re.I)
+BESTSELLER = re.compile(r"best[ -]?sell|new york times|sunday times", re.I)
+
+
+def _this_issue(text: str) -> str:
+    """The page without what it says about another issue: from a next-issue line on, and any on-sale line."""
+    match = NEXT_ISSUE.search(text)
+    kept = text[:text.rfind("\n", 0, match.start()) + 1] if match else text
+    return "\n".join(line for line in kept.splitlines() if not ON_SALE.search(line))
+
+
 def _date_finder(year: int, month: str | None, day: int | None):
+    """The parts of the date printed together: 14 May 2016, May 14, 2016 or October/November 2016."""
+    months = {name.casefold(): name.casefold() for name in MONTHS}
+    months.update({name[:3]: name for name in list(months)}, sept="september")
+    number = re.compile(r"(\d{1,2})(?:st|nd|rd|th)?")
+
     def find(_value, pages: list[Page]) -> Hit | None:
-        for number, text in pages:
-            words = text_key(text).split()
-            numbers = {int(word) for word in words if word.isdecimal()}
-            if (str(year) in words
-                    and (month is None or month in words or month[:3] in words)
-                    and (day is None or day in numbers)):
-                return Hit(number)
+        for page, text in pages:
+            words = text_key(_this_issue(text)).split()
+            for at, word in enumerate(words):
+                if word != str(year):
+                    continue
+                if month is None:
+                    return Hit(page)
+                start = at
+                while start and at - start < 7 and (words[start - 1] in months or words[start - 1] in ("to", "and")
+                                                    or number.fullmatch(words[start - 1])):
+                    start -= 1
+                beside = words[start:at]
+                days = {int(match[1]) for w in beside if (match := number.fullmatch(w))}
+                if month in {months.get(w) for w in beside} and (day is None or day in days):
+                    return Hit(page)
         return None
     return find
+
+
+def _first_number(pages: list[Page], printed, wanted: int) -> Hit | None:
+    """wanted on a page, uncertain when an earlier page prints a different number."""
+    earlier = None
+    for page, text in pages:
+        numbers = printed(text)
+        if wanted in numbers:
+            if earlier is None:
+                return Hit(page)
+            return Hit(page, "", f"page {earlier[0]} prints {earlier[1]}", False)
+        if numbers and earlier is None:
+            earlier = (page, min(numbers))
+    return None
 
 
 def _issue_finder(issue: int):
-    def find(_value, pages: list[Page]) -> Hit | None:
-        for number, text in pages:
-            if any(int(match[1]) == issue for match in ISSUE.finditer(text)):
-                return Hit(number)
-        return None
-    return find
+    pattern = re.compile(rf"{ISSUE.pattern}|(?:\bno\s+|#)(\d+)\b", re.I)
+
+    def printed(text: str) -> set[int]:
+        text = " ".join(_this_issue(text).split())         # ISSUE is slow on a long run of blanks
+        return {int(match[1] or match[2]) for match in pattern.finditer(text)}
+    return lambda _value, pages: _first_number(pages, printed, issue)
 
 
 def _magazine_parts(title: str) -> tuple[dict, str, list[str]]:
@@ -609,11 +648,12 @@ def _magazine_parts(title: str) -> tuple[dict, str, list[str]]:
 
 
 def _all_words(value: str, pages: list[Page]) -> Hit | None:
-    words = text_key(value).split()
-    for number, text in pages:
-        page = set(text_key(text).split())
-        if all(word in page for word in words):
-            return Hit(number)
+    for form, note in ((str, ""), (_loose, LOOSE)):
+        words = text_key(form(value)).split()
+        for number, text in pages:
+            page = set(text_key(form(text)).split())
+            if all(word in page for word in words):
+                return Hit(number, note=note)
     return None
 
 
@@ -639,7 +679,7 @@ def check_magazine(row: dict, book_text: list[Page], read_text: list[Page]) -> l
     fields.extend(_author_fields(row, book_text, read_text))
     stem = _stem(row)
     fields.append({"field": "file_name", "value": stem,
-                   "status": "matches" if find_run(title, [(0, stem)]) is not None else "differs"})
+                   "status": "matches" if text_key(title) == text_key(stem) else "differs"})
     return fields
 
 
@@ -659,22 +699,25 @@ def comic_parts(title: str) -> dict:
 
 
 def _comic_number_finder(series: str, kind: str | None, issue: int):
-    labels = {"issue": rf"(?:#|\bno\.?\s*|\bissue\s*#?\s*)0*{issue}\b",
-              "volume": rf"\bvol(?:ume|\.)?\s*0*{issue}\b"}
-    own = re.compile(labels["volume" if kind == "volume" else "issue"], re.I)
-    other = re.compile(labels["issue" if kind == "volume" else "volume"], re.I)
-    bare = re.compile(rf"(?m)^[ \t]*0*{issue}[ \t\r]*$")
+    labels = {"issue": r"\bissue\s*(?:#\s*)?(\d+)\b", "volume": r"\bvol(?:ume|\.)?\s*(\d+)\b"}
+    volume = kind == "volume"
+    own = re.compile(labels["volume" if volume else "issue"], re.I)
+    other = re.compile(labels["issue" if volume else "volume"], re.I)
+    short = re.compile(r"(?:#|\bno\.?\s*)(\d+)\b", re.I)            # needs the series on the same page
+    bare = re.compile(rf"(?m)^[ \t]*0*({issue})[ \t\r]*$")
 
-    def find(_value, pages: list[Page]) -> Hit | None:
-        for number, text in pages:
-            if own.search(text):
-                return Hit(number)
-            # A bare number counts only alone on its own line, on a page that names the series and does not
-            # label the number as the other kind. A price, "Book 3" or "3 of 6" proves nothing.
-            if bare.search(text) and not other.search(text) and find_run(series, [(number, text)]) is not None:
-                return Hit(number)
-        return None
-    return find
+    def printed(text: str) -> set[int]:
+        text = "\n".join(line for line in _this_issue(text).splitlines() if not BESTSELLER.search(line))
+        numbers = {int(match[1]) for match in own.finditer(text)}
+        if find_run(series, [(0, text)]) is not None:
+            if not volume:
+                numbers.update(int(match[1]) for match in short.finditer(text))
+            # A bare number counts only alone on its own line, on a page that does not label the number as the
+            # other kind. A price, "Book 3" or "3 of 6" proves nothing.
+            if bare.search(text) and not other.search(text) and not short.search(text):
+                numbers.add(issue)
+        return numbers
+    return lambda _value, pages: _first_number(pages, printed, issue)
 
 
 def _year_finder(year: int):
@@ -701,7 +744,7 @@ def check_comic(row: dict, book_text: list[Page], read_text: list[Page]) -> list
     fields.extend(_author_fields(row, book_text, read_text))
     stem = _stem(row)
     fields.append({"field": "file_name", "value": stem,
-                   "status": "matches" if find_run(title, [(0, stem)]) is not None else "differs"})
+                   "status": "matches" if text_key(title) == text_key(stem) else "differs"})
     return fields
 
 

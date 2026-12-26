@@ -23,7 +23,7 @@ from test_metadata_epub import CONTAINER, make_epub
 from test_review_regressions import Run, call, pdf, read
 from title_check import (check_book, check_comic, check_magazine, check_row, comic_parts, epub_pages_text,
                          find_author, find_phrase, find_run, is_checked, locate, pdf_pages_text, readings,
-                         title_finder, unproven)
+                         title_finder, unproven, LOOSE)
 
 COVER = [(1, "cover"), (2, "THE ART OF\nElectronics\nThird Edition\nPaul Horowitz")]
 
@@ -434,7 +434,63 @@ def test_comic_number_by_pattern_or_beside_the_series_name():
     assert statuses(check_comic(row, [], [(1, "SAGA\n12"), (2, "(c) 2016 Image Comics")])) == {
         "series": "ai_reading", "number": "ai_reading", "year": "ai_reading", "file_name": "matches"}
     assert statuses(check_comic(row, [], [(1, "SAGA"), (2, "page 12")]))["number"] == "not_found"
-    assert statuses(check_comic(row, [], [(1, "SAGA"), (2, "#12")]))["number"] == "ai_reading"
+    assert statuses(check_comic(row, [], [(1, "SAGA"), (2, "SAGA #12")]))["number"] == "ai_reading"
+
+
+def magazine(name, *pages):
+    row = {"src": "m.pdf", "title": name, "dst": f"Magazines/{name}.pdf"}
+    return statuses(check_magazine(row, list(enumerate(pages, 1)), []))
+
+
+def comic(name, *pages):
+    row = {"src": "c.cbz", "title": name, "dst": f"Comics/{name}.cbz"}
+    return statuses(check_comic(row, [], list(enumerate(pages, 1))))
+
+
+IMPRINT = "No part may be reproduced. Copyright 2016 Future. 14 York Street"
+
+
+@pytest.mark.parametrize("name, pages, field, status", [
+    ("T3 - 14 May 2016 (UK)", ["T3 October 2016", IMPRINT], "date", "not_found"),
+    ("RasPi - Issue 26", ["RasPi\nIssue 25", "Issue 26 on sale 12 October"], "issue_number", "not_found"),
+    ("RasPi - Issue 26", ["RasPi\nIssue 25", "NEXT ISSUE\nIssue 26"], "issue_number", "not_found"),
+    ("RasPi - Issue 24", ["RasPi\nIssue 25", "Back issues: Issue 24, Issue 23"], "issue_number", "uncertain"),
+    ("T3 - October 2016 (UK)", ["T3\nOCTOBER 2016"], "date", "book_text"),
+    ("Micro Mart - 14 May 2016", ["MICRO MART\n14-20 May 2016"], "date", "book_text"),
+    ("Time - 14 May 2016", ["TIME\nMAY 14, 2016"], "date", "book_text"),
+    ("Wired - October 2016", ["WIRED\nOctober/November 2016"], "date", "book_text"),
+    ("RasPi - Issue 25", ["RasPi\nNo 25"], "issue_number", "book_text"),
+    ("RasPi - Issue 25", ["RasPi\n#25"], "issue_number", "book_text")])
+def test_magazine_date_and_number(name, pages, field, status):
+    assert magazine(name, *pages)[field] == status
+
+
+@pytest.mark.parametrize("name, pages, status", [
+    ("Saga - Issue 001", ["SAGA\n12\n#1 New York Times bestseller"], "not_found"),
+    ("Saga - Issue 013", ["SAGA\n12", "NEXT: Saga issue #13 on sale June"], "not_found"),
+    ("Saga - Issue 013", ["SAGA\n12", "NEXT:\nSaga issue #13"], "not_found"),
+    ("Saga - Issue 013", ["SAGA #12", "Saga #13 is great"], "uncertain"),
+    ("Saga - Issue 012", ["SAGA\n12\n#1 New York Times bestseller"], "ai_reading"),
+    ("Saga - Issue 012", ["SAGA", "SAGA #12, April 2013"], "ai_reading"),
+    ("Saga - Issue 012", ["SAGA No. 12"], "ai_reading"), ("Saga - Volume 03", ["SAGA\nVOL. 3"], "ai_reading")])
+def test_comic_number(name, pages, status):
+    assert comic(name, *pages)["number"] == status
+
+
+def test_a_long_run_of_blank_lines_is_read_quickly():
+    page = "RasPi issue" + "\n" * 100_000
+    started = time.monotonic()
+    assert magazine("RasPi - Issue 25", page)["issue_number"] == "not_found"
+    assert comic("RasPi - Issue 025", page)["number"] == "not_found"
+    assert time.monotonic() - started < 5            # under 1 s, or over a minute if each blank is tried twice
+
+
+@pytest.mark.parametrize("check, folder, name", [
+    (check_magazine, "Magazines", "T3 - October 2016"), (check_comic, "Comics", "Saga - Issue 012")])
+def test_a_magazine_or_comic_file_name_may_hold_nothing_else(check, folder, name):
+    row = {"src": "a.pdf", "title": name, "dst": f"{folder}/{name}.pdf"}
+    assert check(row, [], [])[-1]["status"] == "matches"
+    assert check(dict(row, dst=f"{folder}/{name} Wrong.pdf"), [], [])[-1]["status"] == "differs"
 
 
 def test_check_row_picks_the_kind_and_skips_other_rows():
@@ -763,6 +819,10 @@ def test_magazine_words_beyond_masthead_date_and_issue_are_checked():
     assert (fields["masthead"], fields["date"], fields["other_words"]) == ("book_text", "book_text", "not_found")
     printed = [(1, "T3 October 2016"), (2, "A totally made-up special")]
     assert statuses(check_magazine(row, printed, []))["other_words"] == "book_text"
+    guide = "PC - How-To Guide - October 2016"                      # many fonts give a visible hyphen as U+00AD
+    row = dict(row, title=guide, dst=f"Magazines/{guide}.pdf")
+    words = next(f for f in check_magazine(row, [(1, "PC How\u00adTo Guide")], []) if f["field"] == "other_words")
+    assert (words["status"], words.get("note")) == ("book_text", LOOSE)
     plain = "RasPi - Issue 25 (2016, UK)"
     row = {"src": "r.pdf", "dst": f"Magazines/{plain}.pdf", "title": plain, "type": "magazine"}
     assert "other_words" not in statuses(check_magazine(row, [], []))
