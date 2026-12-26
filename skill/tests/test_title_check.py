@@ -586,7 +586,13 @@ def test_the_number_of_this_magazine_issue(page, proven, unproven_number, status
     ("RasPi - Issue 26", "ISSUE\n25/26\nOctober 2016", "issue_number", "book_text"),
     ("RasPi - Issue 1412", "ISSUE\n1,412\nOctober 2016", "issue_number", "book_text"),
     ("RasPi - May 2016", "ISSUE\n25 MAY 2016", "date", "book_text"),
-    ("RasPi - Issue 25", "ISSUE\n25 MAY 2016", "issue_number", "not_found")])
+    ("RasPi - Issue 25", "RasPi\nISSUE\n25 MAY 2016", "issue_number", "book_text"),
+    ("RasPi - 25 May 2016", "RasPi\nISSUE\n25 MAY 2016", "date", "not_found"),
+    ("RasPi - Issue 25", " Issue No. \n 25 MAY 2016", "issue_number", "book_text"),
+    ("RasPi - Issue 25", "ISSUE\n25 \u00a34.99", "issue_number", "book_text"),
+    ("RasPi - Issue 25", "ISSUE\n25 | OCTOBER 2016", "issue_number", "book_text"),
+    ("RasPi - October 2016", "ISSUE\n25 | OCTOBER 2016", "date", "book_text"),
+    ("RasPi - Issue 6", "IN THIS\nISSUE\n6 News", "issue_number", "not_found")])
 def test_a_line_end_after_issue_and_a_line_with_on_sale(name, page, field, status):
     assert magazine(name, page)[field] == status
 

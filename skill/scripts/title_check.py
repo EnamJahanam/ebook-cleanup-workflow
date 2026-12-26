@@ -654,7 +654,7 @@ def _issue_numbers(text: str, series: str = "") -> list[tuple[int, ...]]:
             if not (series and f" {text_key(before)}".endswith(f" {text_key(series)}")):
                 continue
         if series:
-            found.append(() if second or (match[1] or "").lower().startswith("issues") else (first,))
+            found.append(() if second or (match[1] or "").lower().lstrip().startswith("issues") else (first,))
         else:
             found.append((first, second) if second == first + 1 else (first,))      # not Issue 25-12 October
     return found
