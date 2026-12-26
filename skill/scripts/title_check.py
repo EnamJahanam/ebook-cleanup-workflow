@@ -504,18 +504,20 @@ def _author_names(row: dict) -> list[str]:
     return split_creators(row.get("author", ""))
 
 
+def _locate_author(name: str, row: dict, book_text: list[Page], read_text: list[Page]) -> dict:
+    return locate(lambda value, pages: find_author(value, pages, row.get("title", "")), name, book_text, read_text)
+
+
 def _author_fields(row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
     # Every kind checks its authors: the row's author is written to the file whatever its type.
-    def find(name: str, pages: list[Page]) -> Hit | None:
-        return find_author(name, pages, row.get("title", ""))
-    return [_field("author", name, locate(find, name, book_text, read_text)) for name in _author_names(row)]
+    return [_field("author", name, _locate_author(name, row, book_text, read_text)) for name in _author_names(row)]
 
 
-def _kept_author_fields(value: str, book_text: list[Page], read_text: list[Page]) -> list[dict]:
+def _kept_author_fields(value: str, row: dict, book_text: list[Page], read_text: list[Page]) -> list[dict]:
     """The whole stored value where it is proven, since a mark can be part of a name. Otherwise each name in it."""
-    whole = locate(find_author, value, book_text, read_text)
+    whole = _locate_author(value, row, book_text, read_text)
     names = [value] if whole["status"] in ("book_text", "ai_reading") else split_creators(value) or [value]
-    return [_field("kept_author", name, locate(find_author, name, book_text, read_text)) for name in names]
+    return [_field("kept_author", name, _locate_author(name, row, book_text, read_text)) for name in names]
 
 
 def _name_words(row: dict) -> list[str]:
@@ -721,7 +723,7 @@ def check_row(row: dict, book_text: list[Page], read_text: list[Page], kept_auth
     kind = row.get("type") if isinstance(row.get("type"), str) and row.get("type") in CHECKS else "book"
     fields = CHECKS.get(kind, check_book)(row, book_text, read_text)
     for value in kept_authors:
-        fields.extend(_kept_author_fields(value, book_text, read_text))
+        fields.extend(_kept_author_fields(value, row, book_text, read_text))
     return {"src": row["src"], "kind": kind, "fields": fields}
 
 

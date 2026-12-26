@@ -1380,3 +1380,19 @@ def test_an_error_in_the_effects_of_one_row_is_a_conflict_that_names_the_file(tm
     run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
     record, _ = previewed(run, expect=1)
     assert record["conflicts"] == ["Cannot show what is written: a.pdf: list index out of range"]
+
+
+@pytest.mark.parametrize("name", ["Jane Doe", "Smith & Sons", "Jane Doe; Bob Ray"])
+def test_a_kept_author_is_checked_beside_the_title_of_the_row(name):
+    row = {"src": "a.pdf", "dst": "Books/A.pdf", "action": "clean", "title": "Introduction to Algorithms", "author": ""}
+    # The title page names the authors apart, so a value with two names is proven only by its parts.
+    pages = [(number, f"INTRODUCTION TO\nALGORITHMS\nby {part}") for number, part in enumerate(name.split("; "), 1)]
+
+    def missing(title):
+        fields = check_row(dict(row, title=title), pages, [], [name])["fields"]
+        return unproven({"fields": [field for field in fields if field["field"] == "kept_author"]})
+
+    assert missing(row["title"]) == []
+    # The role word is explained only by the title that holds it.
+    assert missing("Sorting") == [
+        f"author {part} kept from the file ({HELPER})" for part in name.replace(" & ", "; ").split("; ")]
