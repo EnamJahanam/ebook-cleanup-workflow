@@ -366,3 +366,22 @@ def test_two_archives_with_one_name_collide_into_review():
     rows = build_entries([comic_item("a.cbr"), comic_item("a.cbz")])
     assert [row["action"] for row in rows] == ["review", "review"]
     assert sorted(row["dst"] for row in rows) == ["_REVIEW/a.cbr", "_REVIEW/a.cbz"]
+
+
+def test_a_second_draft_keeps_the_curated_manifest_unless_replaced(tmp_path):
+    import json
+    import build_manifest
+    from test_review_regressions import call
+
+    inventory, manifest = tmp_path / "inventory.json", tmp_path / "manifest.json"
+    inventory.write_text(json.dumps([comic_item("a.cbz")]), encoding="utf-8")
+    call(build_manifest, inventory, "-o", manifest)
+    draft = manifest.read_bytes()
+    curated = b'[{"src": "a.cbz", "title": "Curated"}]'
+    manifest.write_bytes(curated)
+    code, printed = call(build_manifest, inventory, "-o", manifest, expect=None)
+    assert code == 2
+    assert any("already exists" in line and "--replace" in line for line in printed.splitlines())
+    assert manifest.read_bytes() == curated
+    call(build_manifest, inventory, "-o", manifest, "--replace")
+    assert manifest.read_bytes() == draft

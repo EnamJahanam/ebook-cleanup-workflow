@@ -327,6 +327,7 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--output", type=Path, required=True)
     ap.add_argument("--ids", type=Path, help="scan_ids JSON with document evidence")
     ap.add_argument("--lookups", type=Path, help="lookup_isbn JSON with provider evidence")
+    ap.add_argument("--replace", action="store_true", help="overwrite an existing manifest and lose its edits")
     args = ap.parse_args(argv)
     try:
         destination = args.output.resolve()
@@ -334,6 +335,9 @@ def main(argv=None) -> int:
             path.resolve() for path in (args.inventory, args.ids, args.lookups) if path is not None
         }:
             raise ValueError("choose a separate .json path for the manifest")
+        if destination.exists() and not args.replace:
+            raise ValueError(f"{destination} already exists and may hold curated rows. "
+                             "Pass --replace to overwrite it.")
         entries = build_entries(load_json(args.inventory), load_json(args.ids) if args.ids else None,
                                 load_json(args.lookups) if args.lookups else None)
         save_json(entries, destination)
