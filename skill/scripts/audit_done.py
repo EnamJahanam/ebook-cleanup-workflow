@@ -81,6 +81,7 @@ def audit_run(directory, config, manifest, rows):
             "output_changed", "unexpected_output", "held")
         }
         expected_output, expected_done = set(), set()
+        present = source_paths(config)
         for name, row in index.items():
             src = library_path(source, name)
             fingerprint = row["source_sha256"]
@@ -120,9 +121,10 @@ def audit_run(directory, config, manifest, rows):
                         result["source_changed"].append(name)
                 elif src.exists() and not restored:
                     result["still_in_source"].append(name)
-            elif state == "conflict":
+            elif state == "conflict" or (state == "held" and name not in present):
+                # A held file with no fingerprint cannot be compared, but it must still be there.
                 result["source_changed"].append(name)
-        result["unprocessed_source"] = sorted(source_paths(config) - set(index))
+        result["unprocessed_source"] = sorted(present - set(index))
         if output.is_dir():
             result["unexpected_output"] = sorted(
                 {p.relative_to(output).as_posix() for p in iter_ebooks(output, formats=run_formats(config))}
@@ -149,6 +151,11 @@ def audit_run(directory, config, manifest, rows):
         return result
 
 
+def finding_lines(result):
+    return [f"{key}: {', '.join(value)}" for key, value in result.items()
+            if isinstance(value, list) and value and key not in {"problems", "orphan_done"}]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
@@ -173,9 +180,8 @@ def main(argv=None):
         result = audit_run(directory, config, load_json(args.manifest), load_json(args.verify_report))
         if target:
             publish_locked(target, json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
-        for key, value in result.items():
-            if isinstance(value, list) and value and key not in {"problems", "orphan_done"}:
-                announce(f"{key}: {', '.join(value)}")
+        for line in finding_lines(result):
+            announce(line)
         announce("Audit failed" if result["problems"] else "Audit passed")
         return int(bool(result["problems"]))
     except (ValueError, OSError, KeyError, RuntimeError) as exc:

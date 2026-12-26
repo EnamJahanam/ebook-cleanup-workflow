@@ -190,9 +190,9 @@ def resume(directory, config, manifest):
         if any(not row["ok"] and row["outcome"] != "held" for row in rows):
             raise ValueError("verification failed. See verify_report.json")
         messages += archive_run(directory, config, manifest, rows)
-    from audit_done import audit_run
+    from audit_done import audit_run, finding_lines
     result = audit_run(directory, config, manifest, load_json(directory / "verify_report.json"))
-    messages += result["problems"] or ["Audit passed"]
+    messages += finding_lines(result) + ["Audit failed" if result["problems"] else "Audit passed"]
     announce("\n".join(messages))
     return int(bool(result["problems"]))
 

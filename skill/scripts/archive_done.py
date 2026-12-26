@@ -51,6 +51,8 @@ def archive_run(directory, config, manifest, rows, *, dry_run=False):
             if row["action"] == "hold":
                 if mode == "archive":
                     raise ValueError(f"{name} is on hold, so no original can be archived")
+                if original_state(row, config, events) == "conflict":
+                    raise ValueError(f"retained source changed: {name}")
                 continue
             if not row["ok"] or row["problems"] or not output_matches(row, events, output):
                 raise ValueError(f"current verification failed: {name}")
