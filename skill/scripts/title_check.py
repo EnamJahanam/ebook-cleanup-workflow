@@ -15,7 +15,7 @@ import lxml.html
 import lxml.html.defs
 import pymupdf
 
-from build_manifest import ISSUE, MONTHS, issue_fields
+from build_manifest import MONTHS, issue_fields
 from common import COMIC_FORMATS, edge_positions, text_key
 from epub_package import EpubPackage
 from metadata import split_creators
@@ -555,22 +555,37 @@ def check_book(row: dict, book_text: list[Page], read_text: list[Page]) -> list[
     return fields
 
 
-NEXT_ISSUE = re.compile(r"\bnext (?:issue|month|week|time)\b|^[ \t]*(?:coming )?next[ \t]*(?:[:!.\u2012-\u2015-].*)?$", re.I | re.M)
-ON_SALE = re.compile(r"\bon sale\b", re.I)
-BESTSELLER = re.compile(r"best[ -]?sell|new york times|sunday times", re.I)
+MONTH_WORDS = {name.casefold(): name.casefold() for name in MONTHS}
+MONTH_WORDS.update({name[:3]: name for name in list(MONTH_WORDS)}, sept="september")
+NEXT_ISSUE = re.compile(r"\bnext (issue|month|week|time)\b|^[ \t]*(?:coming )?next[ \t]*(?:[:!.\u2012-\u2015-].*)?$", re.I)
+PAGE_NUMBER = re.compile(r"^\s*\d{1,3}\b|\b\d{1,3}\s*$")
+ON_SALE = re.compile(r"\bon sale\b(?![ \t]+now\b)", re.I)
+# A number that does not name this issue: a claim such as `#1 magazine`, another issue in running text, an address.
+OTHER_NUMBER = re.compile(
+    rf"(?<!issue)(?<!issue )(?:#|\bno\.?)[ \t]*1\b(?=(?:-|[ \t]+)(?!(?:{'|'.join(MONTH_WORDS)})\b)[^\W\d_])|"
+    r"\b(?:in|see|from|since|until)\s+(?:issues?\s*(?:#\s*|no\.?\s*)?|#)\d+|"
+    r"\b(?:suite|unit|apt\.?|room|box|floor|level)\s*#\d+", re.I)
+CLOSING = frozenset(("before", "until", "till", "by", "ends", "closes", "expires"))
 
 
 def _this_issue(text: str) -> str:
-    """The page without what it says about another issue: from a next-issue line on, and any on-sale line."""
-    match = NEXT_ISSUE.search(text)
-    kept = text[:text.rfind("\n", 0, match.start()) + 1] if match else text
-    return "\n".join(line for line in kept.splitlines() if not ON_SALE.search(line))
+    """The page without what it says about another issue: from a next-issue line on, and any on-sale line.
+    A contents line, `98 Next month`, drops only itself."""
+    kept = []
+    for line in text.splitlines():
+        match = NEXT_ISSUE.search(line)
+        if match:
+            if ((match[1] or "").lower() in ("issue", "month") and PAGE_NUMBER.search(line)
+                    and not re.search(r"\bissue\b|#", line[match.end():], re.I)):
+                continue
+            break
+        if not ON_SALE.search(line):
+            kept.append(line)
+    return "\n".join(kept)
 
 
 def _date_finder(year: int, month: str | None, day: int | None):
     """The parts of the date printed together: 14 May 2016, May 14, 2016 or October/November 2016."""
-    months = {name.casefold(): name.casefold() for name in MONTHS}
-    months.update({name[:3]: name for name in list(months)}, sept="september")
     number = re.compile(r"(\d{1,2})(?:st|nd|rd|th)?")
 
     def find(_value, pages: list[Page]) -> Hit | None:
@@ -579,15 +594,25 @@ def _date_finder(year: int, month: str | None, day: int | None):
             for at, word in enumerate(words):
                 if word != str(year):
                     continue
-                if month is None:
-                    return Hit(page)
                 start = at
-                while start and at - start < 7 and (words[start - 1] in months or words[start - 1] in ("to", "and")
+                while start and at - start < 7 and (words[start - 1] in MONTH_WORDS or words[start - 1] in ("to", "and")
                                                     or number.fullmatch(words[start - 1])):
                     start -= 1
-                beside = words[start:at]
-                days = {int(match[1]) for w in beside if (match := number.fullmatch(w))}
-                if month in {months.get(w) for w in beside} and (day is None or day in days):
+                if start and words[start - 1] in CLOSING:
+                    continue
+                if month is None:
+                    return Hit(page)
+                beside = [w for w in words[start:at] if w not in ("to", "and")]
+                if beside and beside[0] not in MONTH_WORDS:
+                    beside.reverse()                    # 28 April - 14 May: read backwards, each month comes first
+                printed, current = set(), None
+                for w in beside:
+                    if w in MONTH_WORDS:
+                        current = MONTH_WORDS[w]
+                        printed.add((current, None))
+                    else:
+                        printed.add((current, int(number.fullmatch(w)[1])))
+                if (month, day) in printed:
                     return Hit(page)
         return None
     return find
@@ -608,11 +633,17 @@ def _first_number(pages: list[Page], printed, wanted: int) -> Hit | None:
 
 
 def _issue_finder(issue: int):
-    pattern = re.compile(rf"{ISSUE.pattern}|(?:\bno\s+|#)(\d+)\b", re.I)
+    pattern = re.compile(r"(?:\bissues?\s*(?:#\s*)?|\bno(?:\.\s*|\s+)(?:#\s*)?|#)(\d+)\b"
+                         r"(?:\s*[/&\u2010-\u2015-]\s*(\d+)\b)?", re.I)
 
     def printed(text: str) -> set[int]:
-        text = " ".join(_this_issue(text).split())         # ISSUE is slow on a long run of blanks
-        return {int(match[1] or match[2]) for match in pattern.finditer(text)}
+        numbers = set()
+        for match in pattern.finditer(OTHER_NUMBER.sub(" ", _this_issue(text))):
+            first = int(match[1])
+            numbers.add(first)
+            if match[2] and int(match[2]) == first + 1:         # a double issue, not Issue 25 - 12 October
+                numbers.add(first + 1)
+        return numbers
     return lambda _value, pages: _first_number(pages, printed, issue)
 
 
@@ -707,7 +738,7 @@ def _comic_number_finder(series: str, kind: str | None, issue: int):
     bare = re.compile(rf"(?m)^[ \t]*0*({issue})[ \t\r]*$")
 
     def printed(text: str) -> set[int]:
-        text = "\n".join(line for line in _this_issue(text).splitlines() if not BESTSELLER.search(line))
+        text = OTHER_NUMBER.sub(" ", _this_issue(text))
         numbers = {int(match[1]) for match in own.finditer(text)}
         if find_run(series, [(0, text)]) is not None:
             if not volume:

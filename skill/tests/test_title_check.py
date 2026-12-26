@@ -477,6 +477,52 @@ def test_comic_number(name, pages, status):
     assert comic(name, *pages)["number"] == status
 
 
+@pytest.mark.parametrize("name, pages, status", [
+    ("RasPi - Issue 1", ["RasPi\nThe #1 Raspberry Pi magazine\nIssue 25"], "not_found"),
+    ("RasPi - Issue 1", ["RasPi\nBRITAIN'S NO. 1 MAGAZINE"], "not_found"),
+    ("RasPi - Issue 1", ["RasPi\nBritain's No 1 magazine"], "not_found"),
+    ("RasPi - Issue 25", ["RasPi\nThe #1 Raspberry Pi magazine", "Issue 25"], "book_text"),
+    ("RasPi - Issue 1", ["RasPi\nIssue #1 The first robots"], "book_text"),
+    ("RasPi - Issue 1", ["RasPi\nNo. 1 October 2016"], "book_text"),
+    ("RasPi - Issue 24", ["RasPi\nIn issue 24 we built a robot", "Issue 25"], "not_found"),
+    ("RasPi - Issue 25", ["RasPi\nIn issue 24 we built a robot", "Issue 25"], "book_text"),
+    ("RasPi - Issue 24", ["RasPi\nWe built a robot back in #24"], "not_found"),
+    ("RasPi - Issue 300", ["RasPi\nSuite #300"], "not_found"),
+    ("RasPi - Issue 25", ["RasPi\n6 News\n98 Next month\nIssue 25"], "book_text"),
+    ("RasPi - Issue 25", ["RasPi\nNews 6\nNext issue ..... 98\nIssue 25"], "book_text"),
+    ("RasPi - Issue 26", ["RasPi\nNext month: Issue 26\nMore in Issue 26"], "not_found"),
+    ("RasPi - Issue 25", ["RasPi\nIssue 25/26"], "book_text"), ("RasPi - Issue 26", ["RasPi\nIssue 25/26"], "book_text"),
+    ("RasPi - Issue 25", ["RasPi\nIssue 25-26"], "book_text"), ("RasPi - Issue 26", ["RasPi\nIssue 25-26"], "book_text"),
+    ("RasPi - Issue 25", ["RasPi\nIssues 25 & 26"], "book_text"),
+    ("RasPi - Issue 26", ["RasPi\nIssues 25 & 26"], "book_text"),
+    ("RasPi - Issue 12", ["RasPi\nIssue 25 - 12 October 2016"], "not_found")])
+def test_a_number_that_does_not_name_this_magazine_issue(name, pages, status):
+    assert magazine(name, *pages)["issue_number"] == status
+
+
+@pytest.mark.parametrize("name, page, status", [
+    ("Saga - Issue 001", "SAGA\n#1 New York Times bestseller", "not_found"),
+    ("Saga - Issue 001", "SAGA #1", "ai_reading"), ("Saga - Issue 001", "SAGA #1 APRIL 2013", "ai_reading"),
+    ("Saga - Issue 001", "SAGA #1 2013", "ai_reading"), ("Saga - Issue 001", "#1\nSAGA", "ai_reading"),
+    ("Saga - Issue 012", "SAGA\n12\n#1 comic in America", "ai_reading"),
+    ("Saga - Issue 300", "SAGA #12, April 2013. Suite #300", "not_found"),
+    ("Saga - Issue 011", "SAGA #12\nAs seen in #11", "not_found")])
+def test_a_number_that_does_not_name_this_comic_issue(name, page, status):
+    assert comic(name, page)["number"] == status
+
+
+@pytest.mark.parametrize("date, page, status", [
+    ("14 May 2016", "28 April - 14 May 2016", "book_text"), ("28 April 2016", "28 April - 14 May 2016", "book_text"),
+    ("14 April 2016", "28 April - 14 May 2016", "not_found"), ("28 May 2016", "28 April - 14 May 2016", "not_found"),
+    ("28 May 2016", "May 28 - June 3, 2016", "book_text"), ("3 May 2016", "May 28 - June 3, 2016", "not_found"),
+    ("30 November 2016", "Subscribe before 30 November 2016", "not_found"),
+    ("November 2016", "Offer ends November 30, 2016", "not_found"),
+    ("October 2016", "OCTOBER 2016 ON SALE NOW", "book_text"),
+    ("3 March 2016", "Issue 25 | On sale 3 March 2016", "not_found")])
+def test_a_day_belongs_to_its_month_and_a_closing_date_is_not_the_issue_date(date, page, status):
+    assert magazine(f"Time - {date}", f"TIME\n{page}")["date"] == status
+
+
 def test_a_long_run_of_blank_lines_is_read_quickly():
     page = "RasPi issue" + "\n" * 100_000
     started = time.monotonic()
