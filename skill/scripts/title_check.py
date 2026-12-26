@@ -300,9 +300,15 @@ CREDIT = re.compile(
     r"(?:(?:dr|prof|professor|sir|rev|mrs?|ms)\b\.?\s*)?$", re.I)
 
 
+# An Introduction is a common subtitle. It is a credit only after with, and, or a comma that does not follow the
+# book's title, which stands as points in the lines before a name.
+SUBTITLE = re.compile(r"(\bwith\s+|\band\s+|&\s*|(?<!\.),\s*)?\b(?:an|a\s+(?:very\s+)?(?:short|brief|critical))\s+introduction\b",
+                      re.I)
+
+
 def _helps(lead: str) -> bool:
     """Whether the lines before a name credit it as translator, foreword writer or designer."""
-    credit = CREDIT.search(lead)
+    credit = CREDIT.search(SUBTITLE.sub(lambda match: match[0] if match[1] else ".", lead))
     return bool(credit and credit[1].lower() != "edited")
 
 

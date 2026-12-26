@@ -191,7 +191,9 @@ def test_an_author_who_is_only_part_of_what_is_printed(name, page, note):
     ("Larissa Volokhonsky", "Translated and Annotated by\nRichard Pevear and Larissa Volokhonsky"),
     ("Gregory Hays", "A NEW TRANSLATION,\nWITH AN INTRODUCTION,\nBY GREGORY HAYS"),
     ("Jane Doe", "Introduction and notes by Jane Doe"), ("Jane Doe", "Translated from the Ancient Greek by Jane Doe"),
-    ("Jane Doe", "Foreword by Dr. Jane Doe")])
+    ("Jane Doe", "Foreword by Dr. Jane Doe"), ("Jane Doe", "Introduction by Jane Doe"),
+    ("Jane Doe", "With a short introduction\nby Jane Doe"), ("Jane Doe", "Notes and an introduction by Jane Doe"),
+    ("Jane Doe", "With a new introduction by Jane Doe")])
 def test_a_translator_or_foreword_writer_in_any_layout(name, page):
     assert author(name, page) == ("uncertain", HELPER)
 
@@ -202,6 +204,15 @@ def test_a_translator_or_foreword_writer_in_any_layout(name, page):
     ("Emma", "Translated from the French\nEMMA\nby Jane Doe")])
 def test_a_role_word_in_the_title_names_no_translator(value, page):
     assert author("Jane Doe", page, value) == ("book_text", "")
+
+
+@pytest.mark.parametrize("page", [
+    "POLITICAL PHILOSOPHY\nAn Introduction\nby Jane Doe", "LOGIC\nAN INTRODUCTION BY JANE DOE",
+    "ETHICS: A SHORT INTRODUCTION\nBy Jane Doe", "ETHICS\nA Very Short Introduction\nby Jane Doe",
+    "ETHICS\nA Brief Introduction\nby Jane Doe", "ETHICS\nA Critical Introduction\nby Jane Doe",
+    "LOGIC, AN INTRODUCTION\nby Jane Doe"])
+def test_an_introduction_as_a_subtitle_names_no_helper(page):
+    assert author("Jane Doe", page, "Logic") == ("book_text", "")
 
 
 def test_wide_spaces_split_two_names_but_not_one_spaced_name():
