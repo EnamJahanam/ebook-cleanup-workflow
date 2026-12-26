@@ -511,6 +511,13 @@ def _author_fields(row: dict, book_text: list[Page], read_text: list[Page]) -> l
     return [_field("author", name, locate(find, name, book_text, read_text)) for name in _author_names(row)]
 
 
+def _kept_author_fields(value: str, book_text: list[Page], read_text: list[Page]) -> list[dict]:
+    """The whole stored value where it is proven, since a mark can be part of a name. Otherwise each name in it."""
+    whole = locate(find_author, value, book_text, read_text)
+    names = [value] if whole["status"] in ("book_text", "ai_reading") else split_creators(value) or [value]
+    return [_field("kept_author", name, locate(find_author, name, book_text, read_text)) for name in names]
+
+
 def _name_words(row: dict) -> list[str]:
     """The words of the output name that are not in the title, the subtitle or an author."""
     main_title, subtitle = _title_parts(row)
@@ -708,13 +715,13 @@ def is_checked(row: dict) -> bool:
 def check_row(row: dict, book_text: list[Page], read_text: list[Page], kept_authors=()) -> dict | None:
     """The title check for one clean or copy_only PDF, EPUB or comic archive row, or None for any other row.
 
-    kept_authors are names the row leaves in the file. They are checked like proposed ones."""
+    kept_authors are the author values the row leaves in the file, as stored. They are checked like proposed ones."""
     if not is_checked(row):
         return None
     kind = row.get("type") if isinstance(row.get("type"), str) and row.get("type") in CHECKS else "book"
     fields = CHECKS.get(kind, check_book)(row, book_text, read_text)
-    fields.extend(_field("kept_author", name, locate(find_author, name, book_text, read_text))
-                  for name in kept_authors)
+    for value in kept_authors:
+        fields.extend(_kept_author_fields(value, book_text, read_text))
     return {"src": row["src"], "kind": kind, "fields": fields}
 
 

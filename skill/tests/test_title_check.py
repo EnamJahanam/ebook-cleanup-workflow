@@ -1314,3 +1314,69 @@ def test_the_preview_page_says_kindle_tags_are_not_read_and_a_held_file_is_not_c
     assert unread not in page_of("a.azw3", "copy_only") and unread not in page_of("a.pdf", "clean")
     held = page_of("a.pdf", "hold")
     assert "<p>Not written:<br>title: T</p>" in held and "copied unchanged" not in held
+
+
+@pytest.mark.parametrize("name", ["Research & Development Council", "Smith & Sons", "Ann Lee; Bob Ray"])
+def test_a_kept_author_is_checked_whole_before_its_parts(name):
+    row = {"src": "a.pdf", "dst": "Books/Dune.pdf", "action": "clean", "title": "Dune", "author": ""}
+
+    def missing(*lines):
+        return unproven(check_row(row, [(1, "\n".join(("Dune", *lines)))], [], [name]))
+
+    parts = [part.strip() for part in name.replace("&", ";").split(";")]
+    assert missing(name) == [] and missing(*parts) == []
+    assert missing() == [f"author {part} kept from the file" for part in parts]
+    if name.startswith("Ann"):
+        assert missing("Ann Lee") == ["author Bob Ray kept from the file"]
+
+
+def test_an_old_issn_marker_that_the_row_states_is_not_a_removed_tag():
+    row = {"src": "a.pdf", "action": "clean", "issn": ["0317-8471"], "keyword_mode": "merge"}
+    for old in ("ISSN: 0317-8471", "issn 0317-8471", "ISSN: 0317-8471, ISSN 0317-8471"):
+        assert effects(row, held({"keywords": [old]}, keywords=["ISSN 0317-8471"])) == {
+            "written": {"issn": "0317-8471"}, "kept": {}, "not_written": {}}
+    other = held({"keywords": ["ISSN: 0737-8939"]}, keywords=["ISSN: 0737-8939", "ISSN 0317-8471"])
+    assert effects(row, other)["kept"] == {"keywords": "ISSN: 0737-8939"}
+
+
+def epub_preview(tmp_path, opf, expect=0, **changes):
+    source, run = tmp_path / "src", tmp_path / "run"
+    source.mkdir()
+    make_epub(source, opf)
+    call(inventory, source, "--run-dir", run, "--output-root", tmp_path / "out", "--archive-mode", "retain")
+    call(build_manifest, run / "inventory.json", "-o", run / "manifest.json")
+    row = read(run / "manifest.json")[0]
+    for key in ("authors", "main_title", "subtitle"):
+        row.pop(key, None)
+    row.update(action="clean", author="", dst="Books/Reading.epub", title_reason="fixture", **changes)
+    (run / "manifest.json").write_text(json.dumps([row]), encoding="utf-8")
+    call(preview, "--run-dir", run, expect=expect)
+    return read(run / "preview.json")
+
+
+MAIN = '<dc:title id="t">Reading</dc:title><meta refines="#t" property="title-type">main</meta>'
+
+
+@pytest.mark.parametrize("main, another", [
+    ("", False), (MAIN.replace("Reading", ""), False), (MAIN.replace("Reading", ""), True)])
+@pytest.mark.parametrize("title, written", [
+    ("", {}), (": Wrong Subtitle", {"subtitle": "Wrong Subtitle"}), ("Reading", {"title": "Reading"}),
+    ("Reading: Content", {"title": "Reading", "subtitle": "Content"})])
+def test_an_epub_without_a_main_title_is_previewed(tmp_path, main, title, written, another):
+    opf = FULL_OPF.replace(MAIN, main)
+    if not another:
+        opf = opf.replace("<dc:title>Another Title</dc:title>", "")
+    shown = epub_preview(tmp_path, opf, title=title)["rows"][0]["effects"]
+    assert shown["written"] == written
+    assert shown["kept"].get("subtitle") == (None if "subtitle" in written else "Wrong Subtitle")
+    assert shown["kept"].get("title") == ("Another Title" if another else None)
+
+
+def test_an_error_in_the_effects_of_one_row_is_a_conflict_that_names_the_file(tmp_path, monkeypatch):
+    def broken(row, current):
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(preview, "effects", broken)
+    run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author")
+    record, _ = previewed(run, expect=1)
+    assert record["conflicts"] == ["Cannot show what is written: a.pdf: list index out of range"]

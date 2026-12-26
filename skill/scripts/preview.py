@@ -13,8 +13,8 @@ from urllib.parse import quote
 from comic_info import comic_archives, planned_tags
 from common import COMIC_FORMATS, announce, isbn13, load_json, save_json, sha256_file
 from metadata import (
-    METADATA_FIELDS, keyword_changes, keyword_tokens, normalized, proposed_keywords, read_pdf_stores, split_creators,
-    trial_write,
+    ISSN_MARKER, METADATA_FIELDS, keyword_changes, keyword_tokens, normalized, proposed_keywords, read_pdf_stores,
+    split_creators, trial_write,
 )
 from preflight import library_path, checked_target, check_collisions, control_field, name_too_long, path_too_long
 from archive_metadata import capture_mtime
@@ -93,17 +93,26 @@ def effects(row, current):
 
 def _compare(row, before, after, written, kept):
     """Fill kept, and correct written, from the values a PDF or EPUB holds before and after the edit."""
-    if after.get("subtitle") and normalized(written.get("title")) == normalized(
-            f"{after['title'][0]}: {after['subtitle'][0]}"):
-        written.update(title=after["title"][0], subtitle=after["subtitle"][0])
+    for main in (*after["title"][:1], "") if after.get("subtitle") and "title" in written else ():
+        # A book may hold a subtitle and no main title. Its title then reads ": subtitle".
+        if normalized(written["title"]) == normalized(f"{main}: {after['subtitle'][0]}"):
+            written.update(title=main, subtitle=after["subtitle"][0])
+            if not main:
+                del written["title"]
+            break
     stated = {field: [value] for field, value in written.items()}
     if "author" in written:
         stated["author"] += row.get("authors") or split_creators(written["author"])
-    markers = {f"ISSN {number.upper()}" for number in row.get("issn") or []}    # shown as issn, not as a tag
+    issns = {number.upper() for number in row.get("issn") or []}
+
+    def only_issn(tag):
+        """Whether a tag holds nothing but ISSN markers of the row, in any form. They are shown as issn."""
+        return not ISSN_MARKER.sub(lambda match: "" if match[1].upper() in issns else match[0], tag).strip(" ,")
+
     for field in after:
         old, new, key = before[field], after[field], normalized
         if field == "keywords":
-            old, new = ([tag for tag in tags if tag not in markers] for tags in (old, new))
+            old, new = ([tag for tag in tags if not only_issn(tag)] for tags in (old, new))
             stated[field] = keyword_tokens(written.pop(field, ""))
 
             def key(tag):                                       # merging treats tags that differ in case as one
@@ -201,8 +210,7 @@ def preview(directory, config, manifest):
                 current, write_problems = write_check(source, row)
             # An author the row leaves blank stays in the file, so it is checked too.
             kept_authors = [] if current is None or row.get("author") else current["after"]["author"]
-            check, problems = title_check(source, row, [name for value in kept_authors
-                                                        for name in split_creators(value)])
+            check, problems = title_check(source, row, kept_authors)
             conflicts.extend(problems + write_problems)
             if row["action"] == "clean" and nameless(stated_authors.get(library_path(source, src)), row):
                 conflicts.append(f'{src}: author holds no name. Leave it empty, '
@@ -261,12 +269,17 @@ def preview(directory, config, manifest):
                              if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
         if src.lower().endswith(tuple(COMIC_FORMATS)):
             current = item.get("comic_info")
+        try:
+            shown = effects(row, current)
+        except Exception as exc:                # one odd file is one conflict, not the end of the preview
+            shown = None
+            conflicts.append(f"Cannot show what is written: {src}: {exc}")
         diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
                             "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
                             "before": (item.get("comic_info", {}) if src.lower().endswith(tuple(COMIC_FORMATS))
                                        else item.get("epub_meta") or item.get("meta", {})),
-                            "proposed": proposed, "effects": effects(row, current),
+                            "proposed": proposed, "effects": shown,
                             "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
                             "evidence": row.get("evidence", {}),
                             "original": str(done / src) if archive else str(source / src),
