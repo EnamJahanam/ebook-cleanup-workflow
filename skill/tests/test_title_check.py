@@ -245,6 +245,14 @@ def test_a_reading_that_is_not_text_is_a_conflict(tmp_path):
     assert any("page reading must be text" in c for c in previewed(run, expect=1)[0]["conflicts"])
 
 
+@pytest.mark.parametrize("reading", ["DUNE\r\nSome Author", "DUNE\rSome Author", "DUNE\nSome Author"])
+def test_line_ends_in_a_reading_do_not_block_approval(tmp_path, reading):
+    run = Run(tmp_path, "r", title="Dune", body="x")
+    edit(run, evidence=[{"source": "rendered_page", "page": 1, "text": reading}], title_reason="a\r\nb")
+    run.approve()
+    assert (run.run / "approved.json").is_file()
+
+
 def test_an_approval_made_before_this_change_still_applies(tmp_path):
     run = Run(tmp_path, "r", title="Dune", body="Dune by Some Author"); run.approve()
     approval = read(run.run / "approved.json")

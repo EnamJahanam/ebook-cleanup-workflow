@@ -290,7 +290,7 @@ def require_displayed_page(directory, config, displayed):
     page = preview_page(directory, config)
     _, owned = receipt(directory, page.target, config["run_id"], "preview", page.inputs)
     if (not owned or page.prior is None or page.prior[-1] != owned
-            or page.target.read_text(encoding="utf-8") != html_preview(displayed)):
+            or page.target.read_bytes() != html_preview(displayed).encode("utf-8")):
         raise ValueError("reports/preview.html does not match preview.json. Run preview again "
                          "and review the page before approving.")
 
