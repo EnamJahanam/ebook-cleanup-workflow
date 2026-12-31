@@ -5,6 +5,7 @@ import pytest
 
 import audit_done
 import preview
+import run_state
 from common import BOOK_FORMATS, FORMATS, file_hashes, sha256_file
 from preflight import validate_batch
 from proposal import prepare_row
@@ -30,6 +31,48 @@ def test_history_has_immutable_ordered_evidence(tmp_path):
     assert len(list((tmp_path / "events").glob("*.json"))) == 2
     with pytest.raises(ValueError, match="different approved plan"):
         Events(tmp_path, "run", "changed")
+
+
+def test_a_failed_event_write_leaves_no_gap(tmp_path, monkeypatch):
+    events = run_state.Events(tmp_path, "r", "d")
+    events.add("a.pdf", "apply_stage", stage_id="1")
+    real, calls = run_state.save_once, []
+    def failing(record, path):
+        calls.append(path.name)
+        if len(calls) == 1:
+            raise PermissionError("locked")
+        real(record, path)
+    monkeypatch.setattr(run_state, "save_once", failing)
+    with pytest.raises(PermissionError):
+        events.add("a.pdf", "publish_intent", dst="x")
+    assert events.get("a.pdf", "publish_intent") is None and events.sequence == 1
+    events.add("a.pdf", "apply_stage_closed", stage_id="1")
+    assert calls == ["000000000002.json", "000000000002.json"]
+    assert run_state.Events(tmp_path, "r", "d").sequence == 2
+
+
+def test_an_event_saved_before_an_interruption_is_kept(tmp_path, monkeypatch):
+    events, real = run_state.Events(tmp_path, "r", "d"), run_state.save_once
+    def interrupted(record, path):
+        real(record, path)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(run_state, "save_once", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        events.add("a.pdf", "published", dst="x")
+    assert events.publication("a.pdf") == (1, events.get("a.pdf", "published"))
+    monkeypatch.setattr(run_state, "save_once", real)
+    events.add("a.pdf", "apply_stage_closed", stage_id="1")
+    assert run_state.Events(tmp_path, "r", "d").sequence == 2
+
+
+def test_a_refused_event_writes_no_file_and_uses_no_number(tmp_path):
+    events = run_state.Events(tmp_path, "r", "d")
+    with pytest.raises(ValueError, match="archive completion differs from intent"):
+        events.add("a.pdf", "archived", source_sha256="a")
+    assert events.sequence == 0 and events.get("a.pdf", "archived") is None
+    assert not list(tmp_path.rglob("*.json"))
+    events.add("a.pdf", "held", reason="x")
+    assert run_state.Events(tmp_path, "r", "d").sequence == 1
 
 
 def test_hash_reads_are_bounded(tmp_path, monkeypatch):

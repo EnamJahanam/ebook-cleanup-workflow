@@ -10,6 +10,7 @@ from common import load_json, sha256_file
 from inventory import inventory_dir
 from render_pages import parse_page_spec, pages_needing_attention, render_record_path
 from test_comic_archive import cbz, no_tool, picture, stored_rar
+from test_scan_ids import null_page_pdf
 
 
 def make_pdf(tmp_path):
@@ -514,3 +515,23 @@ def test_descriptors_keep_pdf_and_comic_settings_apart(tmp_path):
     pdf_settings = {"dpi": 150, "colorspace": "RGB", "alpha": False, "annotations": True, "pymupdf": "1.28.2"}
     with pytest.raises(ValueError, match="invalid render settings"):
         render_pages.validate_descriptors([dict(record, settings=pdf_settings)], rows, inventory)
+
+
+def test_a_page_that_cannot_be_loaded_is_one_failure_line(tmp_path, capsys):
+    null_page_pdf(tmp_path / "bad.pdf")
+    assert render_pages.main([str(tmp_path / "bad.pdf"), "-o", str(tmp_path / "pages"), "--pages", "5"]) == 2
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("FAIL")
+
+
+def test_batch_records_a_pymupdf_error_for_its_file(tmp_path, monkeypatch):
+    source = tmp_path / "in"; source.mkdir()
+    null_page_pdf(source / "bad.pdf")
+
+    def damaged(*args, **kwargs):
+        raise fitz.mupdf.FzErrorFormat("cycle in page tree")
+
+    monkeypatch.setattr(render_pages, "render_pages", damaged)
+    written, failures = render_pages.render_inventory([{"path": "bad.pdf", "ext": ".pdf", "pages": 5}],
+                                                      source, tmp_path / "pages")
+    assert written == [] and len(failures) == 1 and failures[0].startswith("FAIL bad.pdf:")

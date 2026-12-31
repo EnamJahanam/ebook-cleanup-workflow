@@ -1,6 +1,10 @@
+import json
+
+import pikepdf
 import pymupdf
 import pytest
 
+import scan_ids
 from scan_ids import extract_ids, scan_pdf
 
 
@@ -89,3 +93,29 @@ def test_middle_pages_stay_unread(tmp_path):
 def test_short_book_pages_are_read_once(tmp_path):
     result = scan_pdf(pdf_with_text(tmp_path, pages=30, text={30: "ISBN 978-0-486-24898-1"}))
     assert len(result["evidence"]) == 1 and result["pages_inspected"] == 30 and result["truncated"] is False
+
+
+def null_page_pdf(path):
+    """Six pages, one of them an empty entry in the page tree. PyMuPDF counts 5 and cannot load the last."""
+    whole = path.with_name("whole.tmp")
+    with pymupdf.open() as doc:
+        for number in range(6):
+            doc.new_page().insert_text((30, 40), f"page {number}")
+        doc.save(whole)
+    with pikepdf.open(whole) as pdf:
+        pdf.Root.Pages.Kids[4] = None
+        pdf.save(path)
+    whole.unlink()
+
+
+def test_one_damaged_pdf_does_not_stop_the_scan(tmp_path):
+    source = tmp_path / "in"; source.mkdir()
+    null_page_pdf(source / "bad.pdf")
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((30, 40), "ISBN 9780486248981")
+        doc.save(source / "good.pdf")
+    inventory, ids = tmp_path / "inventory.json", tmp_path / "ids.json"
+    inventory.write_text(json.dumps([{"path": n, "ext": ".pdf"} for n in ("bad.pdf", "good.pdf")]), encoding="utf-8")
+    assert scan_ids.main([str(inventory), "--source", str(source), "-o", str(ids)]) == 1
+    found = json.loads(ids.read_text(encoding="utf-8"))
+    assert "page tree" in found["bad.pdf"]["error"] and "error" not in found["good.pdf"]

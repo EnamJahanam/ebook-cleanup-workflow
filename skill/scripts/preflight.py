@@ -1,6 +1,8 @@
 """Validate a whole manifest before any file mutation."""
 from __future__ import annotations
 
+import ctypes
+import os
 import re
 import stat
 import unicodedata
@@ -10,11 +12,48 @@ from common import COMIC_FORMATS, FORMATS, isbn13, issn8
 
 ACTIONS = {"clean", "review", "duplicate", "copy_only", "hold"}
 TEXT_FIELDS = ("title", "author", "publisher", "date", "subject", "keywords", "isbn", "title_reason")
+MAX_PATH_LENGTH = 259         # a whole Windows path when long paths are off
 DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$", re.I)
 
 
 def action_for(row):
     return row.get("action", "review" if row.get("type") == "review" else "clean")
+
+
+def name_too_long(part: str) -> bool:
+    """Whether one file or folder name is longer than this system stores."""
+    # Windows counts UTF-16 units, other systems count bytes.
+    size = len(part.encode("utf-16-le")) // 2 if os.name == "nt" else len(part.encode("utf-8"))
+    return size > 255
+
+
+def long_paths_allowed() -> bool:
+    """Whether this process may use a path longer than MAX_PATH_LENGTH."""
+    if os.name != "nt":
+        return True
+    enabled = getattr(ctypes.windll.ntdll, "RtlAreLongPathsEnabled", None)      # absent before Windows 10 1607
+    return bool(enabled and enabled() & 0xFF)                                   # a BOOLEAN is one byte
+
+
+def path_too_long(path: Path) -> bool:
+    return not long_paths_allowed() and len(str(path).encode("utf-16-le")) // 2 > MAX_PATH_LENGTH
+
+
+def _unstorable(c: str) -> bool:
+    return c in "\ufffe\uffff" or unicodedata.category(c) in ("Cc", "Cs") and c not in "\t\n\r"
+
+
+def control_field(row: dict) -> str | None:
+    """The first field with a character the metadata cannot hold.
+
+    That is a control character other than tab, line feed and carriage return, U+FFFE, U+FFFF or a lone surrogate."""
+    for field in (*TEXT_FIELDS, "main_title", "subtitle", "authors"):
+        if field == "title_reason":         # it is never written to a file
+            continue
+        value = row.get(field) or ""
+        if any(_unstorable(c) for text in (value if field == "authors" else [value]) for c in text):
+            return field
+    return None
 
 
 def overlaps(left: Path, right: Path) -> bool:

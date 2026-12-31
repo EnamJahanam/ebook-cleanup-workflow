@@ -132,7 +132,10 @@ def _verify_pdf(src, dst, entry, result):
     expected_xmp = _expected_keywords(old_xmp["keywords"], entry)
     for field in ("title", "author", "subject", "keywords"):
         request = entry.get(field)
-        if field == "author" and entry.get("authors"):
+        if field == "author" and entry.get("remove"):
+            request = True                      # an approved removal: nothing may be left in either store
+            match, xmp_match = info[field] == "", xmp[field] == []
+        elif field == "author" and entry.get("authors"):
             # Independent readback: the XMP array against the approved array, Info against its string.
             request = checked_authors(entry)
             match = normalized(info[field]) == normalized(entry.get("author") or "; ".join(request))
@@ -524,10 +527,13 @@ def main(argv=None) -> int:
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         announce(f"FAIL: {exc}", stream=sys.stderr)
         return 2
-    bad = [row for row in rows if not row["ok"]]
+    held = [row for row in rows if row["outcome"] == "held"]
+    bad = [row for row in rows if not row["ok"] and row["outcome"] != "held"]
     announce(f"{sum(r['outcome'] == 'verified' and r['ok'] for r in rows)}/{len(rows)} cleaned outputs verified" if rows else "No ebooks to verify")
+    for row in held:
+        announce(f"HELD {row['src']}: {'; '.join(row['problems'])}")
     for row in bad:
-        announce(f"FAIL {row['dst']}: {'; '.join(row['problems'])}")
+        announce(f"FAIL {row['dst'] or row['src']}: {'; '.join(row['problems'])}")
     return 1 if bad else 0
 
 

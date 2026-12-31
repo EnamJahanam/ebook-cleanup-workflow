@@ -53,6 +53,13 @@ def prepare_row(row, item, *, historical=False):
         if row["author"] != "; ".join(existing) and any(c in row["author"] for c in ";&"):
             row["author_warning"] = "Legacy separators interpreted as separate names. Check authors before approval."
         row.update(authors=names, author="; ".join(names))
+    if "remove" in row:
+        if row["remove"] != ["author"]:
+            raise ValueError('remove must be ["author"]')
+        if ext != ".pdf" or row.get("action") != "clean":
+            raise ValueError("remove is for a cleaned PDF only")
+        if row.get("author"):
+            raise ValueError("remove needs a blank author")
     if row.get("action") == "clean" and ext in COMIC_FORMATS:
         if row.get("type") != "comic":
             raise ValueError("a cleaned comic archive must have type comic")

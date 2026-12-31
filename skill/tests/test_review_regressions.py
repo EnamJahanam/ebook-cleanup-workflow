@@ -34,12 +34,15 @@ def pdf(path, title="Title", body=None, tags=""):
 
 
 class Run:
-    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None, render=True):
+    def __init__(self, root, name, mode="archive", file="a.pdf", title="Title", tags="", body=None, render=True,
+                 others=()):
         self.base = root / name
         src, output, done, self.run = [self.base / i for i in ("Input", "Output", "Done", "Run")]
         src.mkdir(parents=True)
         self.src, self.done = src / file, done / file
         pdf(self.src, title, body, tags)
+        for other in others:
+            pdf(src / other, Path(other).stem)
         self.orig = self.src.read_bytes()
         self.man = self.run / "manifest.json"
         self.inv = self.run / "inventory.json"
@@ -328,3 +331,126 @@ def test_r13_changed_output_root_changes_display_and_digest(tmp_path):
     assert call(preview, "--run-dir", r.run, "--approve", old_digest, expect=None)[0] != 0
     assert not (r.run / "approved.json").exists()
     call(preview, "--run-dir", r.run, "--approve", new_digest)
+
+
+def held_run(tmp_path, mode, unreadable=False):
+    r = Run(tmp_path, "held", mode, others=("b.pdf",), render=not unreadable)
+    rows = read(r.man)
+    assert [row["src"] for row in rows] == ["a.pdf", "b.pdf"]
+    rows[1].update(action="hold", dst="", reason="Cannot be read")
+    if unreadable:
+        # What inventory records for a file it could not read: no fingerprint, only the error.
+        items = read(r.inv)
+        next(item for item in items if item["path"] == "b.pdf").update(
+            sha256=None, pages=None, read_error="Permission denied")
+        rows[1]["source_sha256"] = None
+        r.inv.write_text(json.dumps(items), encoding="utf-8")
+        call(render_pages, "--inventory", r.inv, "--source", r.src.parent, "-o", r.run / "pages")
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    r.approve()
+    return r
+
+
+@pytest.mark.parametrize("mode, held, note", [
+    ("archive", 1, "NOTE: 1 held file blocks archiving of every original."),
+    ("archive", 2, "NOTE: 2 held files block archiving of every original."),
+    ("archive", 0, ""), ("retain", 1, "")])
+def test_preview_warns_of_a_held_file_in_archive_mode(tmp_path, mode, held, note):
+    r = Run(tmp_path, "held", mode, others=("b.pdf", "c.pdf"))
+    rows = read(r.man)
+    for row in rows[:held]:
+        row.update(action="hold", dst="", reason="Cannot be read")
+    r.man.write_text(json.dumps(rows), encoding="utf-8")
+    lines = call(preview, "--run-dir", r.run)[1].splitlines()
+    record = read(r.run / "preview.json")
+    page = (r.run / "reports" / "preview.html").read_text(encoding="utf-8")
+    assert [line for line in lines if line.startswith("NOTE")] == ([note] if note else [])
+    assert (f"<p>{note}</p>" in page) if note else "NOTE:" not in page
+    assert record["conflicts"] == [] and "held file" not in json.dumps(record["payload"])
+
+
+@pytest.mark.parametrize("mode", ["retain", "archive"])
+def test_s4_a_held_file_stops_only_an_archive_run(tmp_path, mode):
+    r = held_run(tmp_path, mode)
+    held = r.src.with_name("b.pdf")
+    original = held.read_bytes()
+    assert call(apply, r.man)[1].splitlines().count("HELD b.pdf") == 1
+    text = call(verify, r.man)[1]
+    assert "HELD b.pdf: Cannot be read" in text and "FAIL" not in text
+    row = read(r.rep)[1]
+    assert (row["src"], row["ok"], row["outcome"]) == ("b.pdf", False, "held")
+    if mode == "retain":
+        assert call(archive_done, r.man, r.rep)[1] == "No originals eligible for archive"
+        lines = call(audit_done, r.man, r.rep)[1].splitlines()
+        assert lines == ["held: b.pdf", "Audit passed"]
+        audit = read(r.audit)
+        assert audit["held"] == ["b.pdf"] and audit["unverified"] == [] and audit["problems"] == []
+    else:
+        text = call(archive_done, r.man, r.rep, expect=1)[1]
+        assert "b.pdf is on hold, so no original can be archived" in text
+        assert not r.done.exists()
+        call(audit_done, r.man, r.rep, expect=1)
+        audit = read(r.audit)
+        assert audit["unverified"] == ["b.pdf"] and audit["held"] == []
+    assert r.src.read_bytes() == r.orig and held.read_bytes() == original
+
+
+def test_s4_resume_finishes_a_retain_run_with_a_held_file(tmp_path):
+    r = held_run(tmp_path, "retain")
+    code, text = r.recover("resume")
+    assert code == 0, text
+    assert "HELD b.pdf" in text.splitlines()
+    row = read(r.rep)[0]
+    assert (row["src"], row["ok"], row["outcome"]) == ("a.pdf", True, "verified")
+    assert r.dst.is_file() and r.src.read_bytes() == r.orig
+
+
+def test_s4_resume_of_an_archive_run_with_a_held_file_moves_nothing(tmp_path):
+    r = held_run(tmp_path, "archive")
+    code, text = r.recover("resume")
+    assert code == 1 and "b.pdf is on hold, so no original can be archived" in text
+    assert r.src.read_bytes() == r.orig and not r.done.exists()
+
+
+def test_s4_the_audit_still_fails_when_a_held_original_changed(tmp_path):
+    r = held_run(tmp_path, "retain")
+    call(apply, r.man)
+    call(verify, r.man)
+    r.src.with_name("b.pdf").write_bytes(b"changed")
+    text = call(archive_done, r.man, r.rep, expect=1)[1]
+    assert "retained source changed: b.pdf" in text
+    call(audit_done, r.man, r.rep, expect=1)
+    audit = read(r.audit)
+    assert audit["source_changed"] == audit["held"] == ["b.pdf"]
+    section = report.build_report(read(r.man), read(r.inv), read(r.rep), audit).split("## Audit")[1]
+    assert "Audit failed" in section and "- source changed" in section and "- held" not in section
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_s4_a_held_file_without_a_fingerprint_must_still_be_there(tmp_path, missing):
+    r = held_run(tmp_path, "retain", unreadable=True)
+    if missing:
+        r.src.with_name("b.pdf").unlink()
+    call(apply, r.man)
+    call(verify, r.man)
+    assert read(r.rep)[1]["source_sha256"] is None
+    text = call(audit_done, r.man, r.rep, expect=int(missing))[1]
+    assert ("source_changed: b.pdf" in text) == missing
+    assert read(r.audit)["source_changed"] == (["b.pdf"] if missing else [])
+    code, text = r.recover("resume")
+    assert code == int(missing), text
+    assert ("source_changed: b.pdf" in text) == missing and ("Audit passed" in text) != missing
+
+
+def test_s4_a_failed_row_relabelled_as_held_is_refused(tmp_path):
+    r = Run(tmp_path, "relabelled", "retain")
+    r.publish()
+    r.dst.write_bytes(b"changed")
+    call(verify, r.man, expect=1)
+    rows = read(r.rep)
+    assert rows[0]["outcome"] == "failed"
+    rows[0]["outcome"] = "held"
+    r.rep.write_text(json.dumps(rows), encoding="utf-8")
+    for module in (archive_done, audit_done):
+        assert "inconsistent verification result: a.pdf" in call(module, r.man, r.rep, expect=1)[1]
+    assert not r.audit.exists()

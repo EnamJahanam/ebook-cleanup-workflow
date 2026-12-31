@@ -78,9 +78,10 @@ def audit_run(directory, config, manifest, rows):
         result = {key: [] for key in (
             "missing_from_done", "still_in_source", "outputs_missing", "unverified",
             "unprocessed_source", "orphan_done", "source_changed", "archive_changed",
-            "output_changed", "unexpected_output")
+            "output_changed", "unexpected_output", "held")
         }
         expected_output, expected_done = set(), set()
+        present = source_paths(config)
         for name, row in index.items():
             src = library_path(source, name)
             fingerprint = row["source_sha256"]
@@ -92,7 +93,8 @@ def audit_run(directory, config, manifest, rows):
                 elif not output_matches(row, events, output):
                     result["output_changed"].append(row["dst"])
             if not row["ok"]:
-                result["unverified"].append(name)
+                held = row["action"] == "hold" and config["archive_mode"] == "retain"
+                result["held" if held else "unverified"].append(name)
             state = original_state(row, config, events)
             if config["archive_mode"] == "archive" and row["action"] == "clean" and (
                     row["ok"] or events.get(name, "archive_intent")):
@@ -119,9 +121,10 @@ def audit_run(directory, config, manifest, rows):
                         result["source_changed"].append(name)
                 elif src.exists() and not restored:
                     result["still_in_source"].append(name)
-            elif state == "conflict":
+            elif state == "conflict" or (state == "held" and name not in present):
+                # A held file with no fingerprint cannot be compared, but it must still be there.
                 result["source_changed"].append(name)
-        result["unprocessed_source"] = sorted(source_paths(config) - set(index))
+        result["unprocessed_source"] = sorted(present - set(index))
         if output.is_dir():
             result["unexpected_output"] = sorted(
                 {p.relative_to(output).as_posix() for p in iter_ebooks(output, formats=run_formats(config))}
@@ -133,7 +136,7 @@ def audit_run(directory, config, manifest, rows):
                 - expected_done
             )
         result["problems"] = [f"{key}: {len(values)}" for key, values in result.items()
-                              if values and key != "orphan_done"]
+                              if values and key not in {"orphan_done", "held"}]
         now = datetime.now(timezone.utc).isoformat()
         last_pass = None
         if (directory / "audit.json").is_file():
@@ -146,6 +149,11 @@ def audit_run(directory, config, manifest, rows):
                       verification_sha256=attempt["verification_sha256"])
         save_json(result, directory / "audit.json")
         return result
+
+
+def finding_lines(result):
+    return [f"{key}: {', '.join(value)}" for key, value in result.items()
+            if isinstance(value, list) and value and key not in {"problems", "orphan_done"}]
 
 
 def main(argv=None):
@@ -172,9 +180,8 @@ def main(argv=None):
         result = audit_run(directory, config, load_json(args.manifest), load_json(args.verify_report))
         if target:
             publish_locked(target, json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
-        for key, value in result.items():
-            if isinstance(value, list) and value and key not in {"problems", "orphan_done"}:
-                announce(f"{key}: {', '.join(value)}")
+        for line in finding_lines(result):
+            announce(line)
         announce("Audit failed" if result["problems"] else "Audit passed")
         return int(bool(result["problems"]))
     except (ValueError, OSError, KeyError, RuntimeError) as exc:

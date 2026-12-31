@@ -10,15 +10,28 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from comic_info import comic_archives
-from common import COMIC_FORMATS, announce, load_json, save_json, sha256_file
-from metadata import keyword_changes, proposed_keywords, read_pdf_stores
-from preflight import library_path, checked_target, check_collisions
+from comic_info import comic_archives, planned_tags
+from common import COMIC_FORMATS, announce, isbn13, load_json, save_json, sha256_file
+from metadata import (
+    ISSN_MARKER, METADATA_FIELDS, keyword_changes, keyword_tokens, normalized, proposed_keywords, read_pdf_stores,
+    split_creators, trial_write,
+)
+from preflight import library_path, checked_target, check_collisions, control_field, name_too_long, path_too_long
 from archive_metadata import capture_mtime
+from publish import stage_paths
 from render_pages import render_record_path, source_key, validate_descriptors
 from report_output import PREVIEW_PAGE, destination, receipt, run_inputs
 from run_state import load_config, matches, plan_digest, prepare, recorded_tool, require_current, run_lock, source_paths
 from title_check import check_row, epub_pages_text, is_checked, pdf_pages_text, readings, unproven
+
+
+# The fields each format's writer puts in a cleaned copy. Any other value in a row is only a note.
+WRITTEN_FIELDS = {
+    ".pdf": {"title", "author", "publisher", "subject", "keywords", "isbn", "issn"},
+    ".epub": {"title", "author", "publisher", "subject", "date", "isbn"},
+    **dict.fromkeys((".mobi", ".azw3"), {"title", "author", "publisher", "subject", "keywords", "date", "isbn"}),
+    **dict.fromkeys(COMIC_FORMATS, {"title", "author", "publisher"}),
+}
 
 
 def visual_evidence(directory, entries):
@@ -54,7 +67,71 @@ def visual_evidence(directory, entries):
     return records
 
 
-def title_check(source, row):
+def effects(row, current):
+    """What the cleaned copy gets from the row, what else it holds, and which values are written nowhere.
+
+    current is the result of trial_write, the ComicInfo tags of a comic archive, or None when nothing was read."""
+    ext, clean = Path(row["src"]).suffix.lower(), row["action"] == "clean"
+    proposed = {field: value for field in METADATA_FIELDS
+                if (value := "; ".join(row.get(field) or []) if field == "issn" else row.get(field) or "").strip()}
+    if "title" not in proposed and row.get("main_title"):       # an EPUB row may state only the title's parts
+        proposed["title"] = ": ".join(part for part in (row["main_title"], row.get("subtitle")) if part)
+    fields = WRITTEN_FIELDS[ext] if clean else set()
+    written = {field: value for field, value in proposed.items() if field in fields}
+    kept = {}
+    if clean and ext in COMIC_FORMATS:
+        written = planned_tags(row)                             # by tag, as the archive stores them
+        kept = {name: value for name, value in (current or {}).items() if name not in written and value.strip()}
+    elif clean:
+        if "isbn" in written:
+            written["isbn"] = isbn13(written["isbn"])
+        if current:
+            _compare(row, current["before"], current["after"], written, kept)
+    return {"written": written, "kept": kept,
+            "not_written": {field: value for field, value in proposed.items() if field not in fields}}
+
+
+def _compare(row, before, after, written, kept):
+    """Fill kept, and correct written, from the values a PDF or EPUB holds before and after the edit."""
+    for main in (*after["title"][:1], "") if after.get("subtitle") and "title" in written else ():
+        # A book may hold a subtitle and no main title. Its title then reads ": subtitle".
+        if normalized(written["title"]) == normalized(f"{main}: {after['subtitle'][0]}"):
+            written.update(title=main, subtitle=after["subtitle"][0])
+            if not main:
+                del written["title"]
+            break
+    stated = {field: [value] for field, value in written.items()}
+    if "author" in written:
+        stated["author"] += row.get("authors") or split_creators(written["author"])
+    issns = {number.upper() for number in row.get("issn") or []}
+
+    def only_issn(tag):
+        """Whether a tag holds nothing but ISSN markers of the row, in any form. They are shown as issn."""
+        return not ISSN_MARKER.sub(lambda match: "" if match[1].upper() in issns else match[0], tag).strip(" ,")
+
+    for field in after:
+        old, new, key = before[field], after[field], normalized
+        if field == "keywords":
+            old, new = ([tag for tag in tags if not only_issn(tag)] for tags in (old, new))
+            stated[field] = keyword_tokens(written.pop(field, ""))
+
+            def key(tag):                                       # merging treats tags that differ in case as one
+                return normalized(tag).casefold()
+        mine = {key(value) for value in stated.get(field, ())}
+        if field == "keywords" and (tags := [tag for tag in new if key(tag) in mine]):
+            written[field] = "; ".join(tags)
+        if rest := [value for value in new if key(value) not in mine]:
+            kept[field] = "; ".join(rest)
+        if old and not new:
+            written[field] = "(removed)"
+
+
+def nameless(stated, row):
+    """Whether the manifest states an author, such as " " or ";", that names nobody."""
+    return bool(stated) and not split_creators(row.get("author") or "")
+
+
+def title_check(source, row, kept_authors=()):
     """The title check of one row and its conflicts. No exception escapes, so one bad file is one conflict."""
     src = row["src"]
     if not is_checked(row):
@@ -73,13 +150,27 @@ def title_check(source, row):
             path = library_path(source, src)
             book_text = (pdf_pages_text(path) if src.lower().endswith(".pdf")
                          else epub_pages_text(path, row.get("epub_rootfile")))
-        check = check_row(row, book_text, read_text)
+        check = check_row(row, book_text, read_text, kept_authors)
         missing = unproven(check)
     except Exception as exc:
         return None, [unreadable.format(src, exc)]
     if missing and not str(row.get("title_reason") or "").strip():
         return check, [f"Title not proven: {src}: {', '.join(missing)}. Correct the row or record title_reason."]
     return check, []
+
+
+def write_check(source, row):
+    """The values of a cleaned PDF or EPUB before and after the write, or None, and why it cannot be written."""
+    src = row["src"]
+    if field := control_field(row):
+        return None, [f"{src}: {field} holds a control character"]
+    if not src.lower().endswith((".pdf", ".epub")):
+        return None, []
+    try:
+        return trial_write(library_path(source, src), row), []
+    except Exception as exc:
+        return None, [f"Cannot write metadata: {src}: {str(exc).rstrip('.')}. "
+                      "Correct the row, or use review or copy_only."]
 
 
 def preview(directory, config, manifest):
@@ -102,6 +193,8 @@ def preview(directory, config, manifest):
     if output.is_dir() and any(output.iterdir()):
         conflicts.append("Output directory is not empty. Use a new directory or resume its existing run.")
     done = Path(config["done"]) if config["done"] else None
+    # prepare turns an EPUB author without a name into a blank one, so read what the manifest states.
+    stated_authors = {library_path(source, raw["src"]): raw.get("author") for raw in manifest}
     counts = Counter(row["action"] for row in entries)
     budgets = {}
     archive_paths = []
@@ -110,10 +203,18 @@ def preview(directory, config, manifest):
     for row in entries:
         src = row["src"]
         item = inventory[src]
-        check = None
+        check = current = None        # current: what a cleaned PDF or EPUB holds before and after the write
         if config["schema_version"] == 2:
-            check, problems = title_check(source, row)
-            conflicts.extend(problems)
+            write_problems = []
+            if row["action"] == "clean":
+                current, write_problems = write_check(source, row)
+            # An author the row leaves blank stays in the file, so it is checked too.
+            kept_authors = [] if current is None or row.get("author") else current["after"]["author"]
+            check, problems = title_check(source, row, kept_authors)
+            conflicts.extend(problems + write_problems)
+            if row["action"] == "clean" and nameless(stated_authors.get(library_path(source, src)), row):
+                conflicts.append(f'{src}: author holds no name. Leave it empty, '
+                                 'or use "remove": ["author"] for a PDF.')
             if check is not None:
                 title_checks.append(check)
         if row["action"] != "hold" and not matches(library_path(source, src), row["source_sha256"]):
@@ -121,6 +222,13 @@ def preview(directory, config, manifest):
         archive = row["action"] == "clean" and config["archive_mode"] == "archive"
         for root, rel in ((output, row["dst"]), (done, src if archive else "")):
             if root is None or not rel:
+                continue
+            if root == output and any(name_too_long(part) for part in rel.split("/")):
+                conflicts.append(f"{src}: output name is longer than this system allows")
+                continue
+            if root == output and any(path_too_long(path) for path in stage_paths(output / rel)):
+                conflicts.append(f"{src}: output path is longer than this system allows. "
+                                 "Use a shorter name or output folder.")
                 continue
             try:
                 dst = checked_target(root, rel, portable=root == output)
@@ -159,12 +267,20 @@ def preview(directory, config, manifest):
                 conflicts.append(f"Cannot preview PDF keywords for {src}: {exc}")
         candidates = sorted({e["value"] for e in row.get("evidence") or []
                              if isinstance(e, dict) and e.get("kind") == "isbn" and e.get("value")})
+        if src.lower().endswith(tuple(COMIC_FORMATS)):
+            current = item.get("comic_info")
+        try:
+            shown = effects(row, current)
+        except Exception as exc:                # one odd file is one conflict, not the end of the preview
+            shown = None
+            conflicts.append(f"Cannot show what is written: {src}: {exc}")
         diagnostics.append({"src": src, "dst": row["dst"], "action": row["action"], "type": row.get("type") or "",
                             "title_check": check,
                             "reason": row.get("reason", ""), "keeper_src": row.get("keeper_src"),
                             "before": (item.get("comic_info", {}) if src.lower().endswith(tuple(COMIC_FORMATS))
                                        else item.get("epub_meta") or item.get("meta", {})),
-                            "proposed": proposed, "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
+                            "proposed": proposed, "effects": shown,
+                            "isbn_candidates": candidates, "accepted_isbn": row.get("isbn", ""),
                             "evidence": row.get("evidence", {}),
                             "original": str(done / src) if archive else str(source / src),
                             "source_sha256": row["source_sha256"]})
@@ -190,6 +306,14 @@ def preview(directory, config, manifest):
             "conflicts": conflicts, "space": list(budgets.values()), "rows": diagnostics}
 
 
+def held_note(record):
+    """The warning that held files stop an archive run, or an empty string."""
+    held = record["counts"].get("hold", 0)
+    if not held or record["payload"]["config"]["archive_mode"] != "archive":
+        return ""
+    return f"NOTE: {held} held file{'s block' if held > 1 else ' blocks'} archiving of every original."
+
+
 def html_preview(record, run_dir=None):
     def escape(value):
         return html.escape(str(value), quote=True)
@@ -200,16 +324,43 @@ def html_preview(record, run_dir=None):
     def check_lines(check):
         # Every key added by the title check is read with .get, so a preview.json from before it still renders.
         results = {"book_text": "found in book text", "ai_reading": "found in AI page reading",
-                   "not_found": "not found", "matches": "matches", "differs": "differs"}
+                   "uncertain": "uncertain", "not_found": "not found", "matches": "matches",
+                   "differs": "differs"}
         lines = []
         for field in (check or {}).get("fields", []):
             result = results.get(field.get("status"), str(field.get("status")))
-            if field.get("status") in ("book_text", "ai_reading"):
+            if field.get("status") in ("book_text", "ai_reading", "uncertain"):
                 result += f', page {field.get("page")}'
+            if field.get("note"):
+                result += f' ({field["note"]})'
+            if field.get("line"):
+                result += f': "{field["line"]}"'
+            for side in ("above", "below"):
+                if field.get(side):
+                    result += f', line {side} "{field[side]}"'
             label = str(field.get("field", "")).replace("_", " ")
             line = '{} "{}": {}'.format(label, field.get("value", ""), result)
             lines.append(f"<li>{escape(line)}</li>")
         return f'<ul>{"".join(lines)}</ul>' if lines else ""
+
+    def effect_lines(row):
+        # A preview.json from before the effects were recorded has none.
+        groups = row.get("effects")
+        if groups is None:
+            return ""
+        copied = row["action"] not in ("clean", "hold")
+        lines = []
+        for group, label in (("written", "Written:"), ("kept", "Kept from the file:"),
+                             ("not_written", "Not written, the file is copied unchanged:" if copied
+                              else "Not written:")):
+            values = "".join(f"<br>{escape(field)}: {escape(value)}"
+                             for field, value in (groups.get(group) or {}).items())
+            if values:
+                lines.append(f"<p>{label}{values}</p>")
+        if row["action"] == "clean" and row["src"].lower().endswith((".mobi", ".azw3")):
+            lines.append("<p>Kindle tags are not read before approval. "
+                         "A field with no proposed value stays as it is in the file.</p>")
+        return "".join(lines)
 
     html_rows = []
     rendered = {r["src"]: r["pages"] for r in record["payload"].get("visual_evidence", [])}
@@ -249,10 +400,12 @@ def html_preview(record, run_dir=None):
             f'<td>{escape(row["action"])}{kind}<br>{escape(row["reason"])}'
             f'<br>{escape(row["keeper_src"] or "")}</td><td>{escape(row["dst"])}</td>'
             f'<td><pre>{details(row["before"])}</pre></td>'
-            f'<td><pre>{details(row["proposed"])}</pre>{check_lines(row.get("title_check"))}{reason}</td>'
+            f'<td><pre>{details(row["proposed"])}</pre>{effect_lines(row)}'
+            f'{check_lines(row.get("title_check"))}{reason}</td>'
             f'<td>{identifiers}<pre>{details(row["evidence"])}</pre></td><td>{escape(row["original"])}</td></tr>'
         )
     conflicts = "".join(f"<li>{escape(problem)}</li>" for problem in record["conflicts"])
+    note = f"<p>{escape(held_note(record))}</p>" if held_note(record) else ""
     # Only the digest-bound configuration, so the roots shown are the roots approved.
     config = record["payload"]["config"]
     archive = (escape(config["done"]) if config["archive_mode"] == "archive" and config.get("done")
@@ -269,6 +422,7 @@ def html_preview(record, run_dir=None):
         '.page{margin-top:.5rem}</style><h1>Cleanup preview</h1>'
         f'<p>Plan <code>{escape(record["digest"])}</code></p>{roots}'
         f'<p>{escape(", ".join(f"{key} {count}" for key,count in record["counts"].items()))}</p>'
+        f'{note}'
         f'<ul>{conflicts}</ul><details><summary>Space estimate</summary><pre>{details(record["space"])}</pre></details>'
         '<table><thead><tr><th>Source</th><th>Action</th><th>Output</th><th>Before</th><th>Proposed</th>'
         '<th>Evidence</th><th>Original after cleanup</th></tr></thead><tbody>'
@@ -290,7 +444,7 @@ def require_displayed_page(directory, config, displayed):
     page = preview_page(directory, config)
     _, owned = receipt(directory, page.target, config["run_id"], "preview", page.inputs)
     if (not owned or page.prior is None or page.prior[-1] != owned
-            or page.target.read_text(encoding="utf-8") != html_preview(displayed)):
+            or page.target.read_bytes() != html_preview(displayed).encode("utf-8")):
         raise ValueError("reports/preview.html does not match preview.json. Run preview again "
                          "and review the page before approving.")
 
@@ -327,6 +481,8 @@ def main(argv=None):
             save_json(current, directory / "preview.json")
             page.publish(html_preview(current, directory))
         announce(f"Plan {current['digest']} · {len(current['rows'])} entries")
+        if note := held_note(current):
+            announce(note)
         for problem in current["conflicts"]:
             announce(f"FAIL: {problem}")
         return int(bool(current["conflicts"]))

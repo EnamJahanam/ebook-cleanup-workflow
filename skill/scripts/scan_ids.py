@@ -208,7 +208,7 @@ def main(argv=None) -> int:
             try:
                 path = library_path(args.source or Path.cwd(), it["path"])
                 results[it["path"]] = scan_pdf(path, args.max_pages, expected_sha256=it.get("sha256"))
-            except (OSError, RuntimeError, ValueError) as exc:
+            except Exception as exc:  # PyMuPDF errors derive from Exception, not RuntimeError.
                 results[it["path"]] = {"error": str(exc)}
         save_json(results, output)
     except (KeyError, OSError, TypeError, ValueError) as exc:

@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from common import COMIC_FORMATS, announce, isbn13, issn8, load_json, save_json, text_key
 from lookup_isbn import compare_record, edition_key
 from metadata import creators_agree, split_creators
-from preflight import DEVICE, destination_key
+from preflight import DEVICE, destination_key, name_too_long
 from scan_ids import context_kind, extract_ids
 
 MONTHS = "January February March April May June July August September October November December".split()
@@ -77,6 +77,20 @@ def _portable_component(value: str) -> str:
     return f"_{value}" if DEVICE.fullmatch(value.split(".")[0].rstrip(" ")) else value
 
 
+def _file_name(ext: str, *names: str) -> str:
+    """A portable file name for the first of names that is short enough, or for the last one cut to fit."""
+    for name in names:
+        if not name_too_long(file := _portable_component(name) + ext):
+            return file
+    text = _portable_component(names[-1])
+    end = min(len(text), 255)
+    while name_too_long(text[:end] + ext):
+        end -= 1
+    # Cut at a word, unless that would throw away more than half of what fits.
+    space = text.rfind(" ", 0, end + 1)
+    return _portable_component(text[:space if space >= end / 2 else end].rstrip(" .-,;")) + ext
+
+
 def _review_destination(source: PurePosixPath) -> str:
     return "_REVIEW/" + "/".join(_portable_component(part) for part in source.parts)
 
@@ -92,14 +106,37 @@ def _magazine_clue(value: str) -> bool:
 FULL_DATE = re.compile(rf"\b(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+)?({'|'.join(MONTHS)})\s+"
                        rf"(?:(\d{{1,2}})(?:st|nd|rd|th)?,?\s+)?((?:19|20)\d{{2}})\b", re.I)
 YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+# What stands before an issue number, and a number or a price that can stand before a month without being its day.
+# Across a line end, issue is a label only when it stands alone on its line, or the number or double number does.
+ISSUE_LABEL = (r"(?:(?<![^\r\n])[ \t]*issues?(?:[ \t]*(?:number|no\.?))?(?:[ \t]*[:#])?[ \t]*[\r\n]\s*|"
+               r"\bissues?(?:\s*(?:number|no\.?))?(?:\s*[:#])?"
+               r"(?:[ \t]*|\s*(?=[\d,]{1,6}(?:[ \t]*[/&\u2010-\u2015-][ \t]*\d{1,5})?[ \t]*(?:[\r\n]|\Z))))")
+NUMBER_LABEL = r"\b(?:number|no\.?)(?:\s*[:#])?\s*|#"
+LABELLED = re.compile(rf"(?:{ISSUE_LABEL}|{NUMBER_LABEL}|\bvol(?:ume|\.)?\s*)(\d{{1,5}})\b"
+                      r"(?:(?:\s*[/&]\s*|[\u2010-\u2015-])(\d{1,5})\b)?|[$\u00a3\u20ac]\s*\d+(?:[.,]\d+)?", re.I)
+THOUSANDS = re.compile(rf"(?:{ISSUE_LABEL}|{NUMBER_LABEL})\d{{1,3}}(?:,\d{{3}})+\b", re.I)
+
+
+def join_thousands(text: str) -> str:
+    """Issue 1,412 as Issue 1412. Any other number, as in Top 1,000 Games, stays as it is."""
+    return THOUSANDS.sub(lambda match: match[0].replace(",", ""), text)
+
+
+def without_labelled(text: str) -> str:
+    """The text without issue and volume numbers and prices, so that ISSUE 25 MAY 2016 gives no day.
+    The second number goes too when it makes a double issue, 25/26."""
+    return LABELLED.sub(lambda match: f" {match[2]} " if match[2] and int(match[2]) != int(match[1]) + 1 else " ", text)
+
+
 ISSUE_FIELDS = ("masthead", "issue number", "year", "month", "day", "region")
 
 
 def issue_fields(value: str) -> dict:
     """Parse one raw issue clue. A field the clue does not state is None."""
+    value = join_thousands(value)
     name = normalize_magazine(value)
     number = ISSUE.search(value)
-    date = FULL_DATE.search(value)
+    date = FULL_DATE.search(without_labelled(value))
     year = date[4] if date else (YEAR.search(value) or [None, None])[1]
     region = ISSUE_COUNTRY.search(name)
     in_name = ISSUE.search(name)
@@ -238,7 +275,7 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
                 entry["reason"] = f"Comic archive is not usable: {error}"
                 continue
             entry.update(type="comic", action="clean", title=stem,
-                         dst=f"Comics/{_portable_component(stem)}.cbz",
+                         dst=f"Comics/{_file_name('.cbz', stem)}",
                          reason="Comic archive. Confirm the series, number and year from the cover.")
             if comic_info := item.get("comic_info"):
                 entry["evidence"].append({"source": "comic_info", "fields": comic_info})
@@ -257,6 +294,9 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             entry["evidence"].append({"source": "embedded_metadata", "title": title,
                                       "author": author, "subject": subject})
         entry.update(title=title or stem, author=author)
+        if error := meta.get("xmp_error"):
+            entry["reason"] = f"Metadata cannot be written to this PDF: {error}"
+            continue
         if ext == ".epub":
             entry["authors"] = epub.get("authors", epub.get("creator") or [])
             entry["author"] = "; ".join(entry["authors"])
@@ -309,13 +349,15 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             name = normalize_magazine(issue_clue)
             label = name.split(" - ")[0]
             entry.update(type="magazine", action="clean", title=name,
-                         dst=f"Magazines/{_portable_component(name)}{ext}",
+                         dst=f"Magazines/{_file_name(ext, name)}",
                          subject=f"{label} magazine issue", keywords=label, keyword_mode="merge",
                          reason="Issue details in the filename or document support a magazine")
         elif book:
             display_author = " & ".join(entry["authors"] if "authors" in entry else split_creators(author))
-            name = f"{display_author} - {entry['title']}" if display_author else entry["title"]
-            entry.update(type="book", action="clean", dst=f"Books/{_portable_component(name)}{ext}",
+            by = f"{display_author} - " if display_author else ""
+            main_title = entry.get("main_title") or entry["title"].partition(": ")[0] or entry["title"]
+            name = _file_name(ext, by + entry["title"], by + main_title, main_title)
+            entry.update(type="book", action="clean", dst=f"Books/{name}",
                          reason="Book format, embedded title and creator, or printed ISBN supports a book")
     _review_collisions(entries)
     return entries
@@ -327,6 +369,7 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--output", type=Path, required=True)
     ap.add_argument("--ids", type=Path, help="scan_ids JSON with document evidence")
     ap.add_argument("--lookups", type=Path, help="lookup_isbn JSON with provider evidence")
+    ap.add_argument("--replace", action="store_true", help="overwrite an existing manifest and lose its edits")
     args = ap.parse_args(argv)
     try:
         destination = args.output.resolve()
@@ -334,6 +377,9 @@ def main(argv=None) -> int:
             path.resolve() for path in (args.inventory, args.ids, args.lookups) if path is not None
         }:
             raise ValueError("choose a separate .json path for the manifest")
+        if destination.exists() and not args.replace:
+            raise ValueError(f"{destination} already exists and may hold curated rows. "
+                             "Pass --replace to overwrite it.")
         entries = build_entries(load_json(args.inventory), load_json(args.ids) if args.ids else None,
                                 load_json(args.lookups) if args.lookups else None)
         save_json(entries, destination)

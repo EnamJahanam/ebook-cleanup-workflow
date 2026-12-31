@@ -1,7 +1,7 @@
 import pymupdf as fitz
 import pytest
 
-from metadata import read_pdf_meta, write_pdf_meta
+from metadata import read_pdf_meta, trial_write, write_pdf_meta
 
 
 def make_pdf(tmp_path, text="Hello world", title="Old", author="Old Author"):
@@ -327,3 +327,69 @@ def test_r08_preview_flags_edited_separators_without_changing_the_plan(tmp_path)
     record = read(r.run / "preview.json")
     assert "Separators will split" in record["rows"][0]["proposed"]["author_warning"]
     assert "author_warning" not in record["payload"]["entries"][0]
+
+
+def test_a_trial_write_reports_current_values_and_leaves_the_file_alone(tmp_path):
+    path = make_pdf(tmp_path, author="Old")
+    before = path.read_bytes()
+    current = trial_write(path, {"title": "New", "author": "Ann Lee", "keywords": "k", "isbn": "9780486248981"})
+    empty = dict.fromkeys(("title", "subtitle", "author", "publisher", "subject", "keywords", "date", "isbn"), [])
+    assert current == {"before": {**empty, "title": ["Old"], "author": ["Old"]},
+                       "after": {**empty, "title": ["New"], "author": ["Ann Lee"], "keywords": ["k"],
+                                 "isbn": ["9780486248981"]}}
+    assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [path.name]
+    path.rename(tmp_path / "moved.pdf")                       # no handle is left open
+
+
+def test_a_trial_write_reads_both_pdf_stores(tmp_path):
+    path = make_pdf(tmp_path)
+    write_pdf_meta(path, {"title": "T", "author": "Smith & Sons; Lee", "authors": ["Smith & Sons", "Lee"],
+                          "publisher": "Pub", "subject": "Sub", "keywords": "k", "isbn": "9780486248981"})
+    held = {"title": ["T"], "subtitle": [], "author": ["Smith & Sons", "Lee"], "publisher": ["Pub"],
+            "subject": ["Sub"], "keywords": ["k"], "date": [], "isbn": ["9780486248981"]}
+    assert trial_write(path, {}) == {"before": held, "after": held}
+    differs = structured_pdf(tmp_path / "differs.pdf", "Someone Else", ["Smith & Sons"])
+    assert trial_write(differs, {})["after"]["author"] == ["Smith & Sons", "Someone Else"]     # the file holds both
+    council = structured_pdf(tmp_path / "council.pdf", "Research & Development Council", [])
+    assert trial_write(council, {})["after"]["author"] == ["Research & Development Council"]     # as stored
+
+
+def test_a_trial_write_raises_on_a_damaged_xmp_packet_and_closes_the_file(tmp_path):
+    import pikepdf
+    path = make_pdf(tmp_path)
+    write_pdf_meta(path, {"title": "T"})
+    with pikepdf.open(path, allow_overwriting_input=True) as doc:
+        doc.Root.Metadata.write(b"<?xml version='1.0'?><a><b></a>")
+        doc.save(path, fix_metadata_version=False)
+    before = path.read_bytes()
+    with pytest.raises(Exception, match="mismatch"):
+        trial_write(path, {"title": "New"})
+    assert path.read_bytes() == before
+    path.rename(tmp_path / "moved.pdf")
+
+
+def test_a_trial_write_closes_the_file_when_the_edit_itself_fails(tmp_path):
+    path = make_pdf(tmp_path)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="synchronize author"):
+        trial_write(path, {"author": "Ann Lee", "authors": ["Someone Else"]})
+    assert path.read_bytes() == before
+    path.rename(tmp_path / "moved.pdf")
+
+
+def test_an_approved_removal_empties_both_stores_and_a_leftover_fails(tmp_path):
+    from verify import verify_file
+
+    source = structured_pdf(tmp_path / "in.pdf", "Smith; Lee", ["Smith", "Lee"])
+    row = {"src": "in.pdf", "dst": "out.pdf", "action": "clean", "author": "", "remove": ["author"]}
+    out = tmp_path / "out.pdf"
+    for info, creators in (("Smith", []), ("", ["Smith"])):
+        structured_pdf(out, info, creators)
+        result = verify_file(source, out, row)
+        assert not result["ok"] and result["field_status"]["author"] == "failed"
+    out.write_bytes(source.read_bytes())
+    for _ in range(2):                                        # a file with no author left is no error
+        write_pdf_meta(out, row)
+        result = verify_file(source, out, row)
+        assert result["ok"], result["problems"]
+        assert result["field_status"]["author"] == "confirmed" and result["observed_after"]["author"] == []

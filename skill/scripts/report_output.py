@@ -110,7 +110,7 @@ class Destination:
         target.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".pdf-cleanup-", dir=target.parent) as folder:
             staged = Path(folder) / "report"
-            with staged.open("x", encoding="utf-8") as stream:
+            with staged.open("x", encoding="utf-8", newline="") as stream:
                 stream.write(text)
                 stream.flush()
                 os.fsync(stream.fileno())

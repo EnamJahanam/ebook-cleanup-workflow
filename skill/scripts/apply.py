@@ -217,7 +217,7 @@ def main(argv=None) -> int:
         if target:
             publish_locked(target, message)
         announce(message)
-        return 1 if any(line.startswith(("FAIL", "HELD")) for line in log) else 0
+        return 1 if any(line.startswith("FAIL") for line in log) else 0
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         announce(f"FAIL: {exc}", stream=sys.stderr)
         return 2

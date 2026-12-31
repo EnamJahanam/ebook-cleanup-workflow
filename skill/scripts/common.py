@@ -119,13 +119,24 @@ def issn8(value: str | None) -> str | None:
     return f"{raw[:4]}-{raw[4:]}" if total % 11 == 0 else None
 
 
+_KEPT = "\ue000\ue001"      # private-use stand-ins while every other symbol becomes a space
+_KEEP, _BACK = str.maketrans("+#", _KEPT), str.maketrans(_KEPT, "+#")
+
+
 def text_key(value: str | None) -> str:
-    """Normalize text for comparisons without removing marks from any script."""
+    """Normalize text for comparisons without removing marks from any script.
+
+    Invisible format characters (soft hyphen, zero-width space) are dropped, not turned into spaces.
+    A + or # that directly follows a letter or digit is kept, so C, C++ and C# stay different.
+    A single + between words, as in D3+K2, is a separator like any other symbol.
+    A # before a digit is an issue number, as in Issue#25, and is a separator too."""
     text = unicodedata.normalize("NFKC", value or "").casefold()
+    text = "".join(" " if c in _KEPT else c for c in text if unicodedata.category(c) != "Cf")
+    text = re.sub(r"(?<=[^\W_])(\+{2,}|\+(?!\w)|#+(?![#\d]))", lambda m: m[1].translate(_KEEP) + " ", text)
     return " ".join("".join(
-        c if c.isalnum() or unicodedata.category(c).startswith("M") else " "
+        c if c.isalnum() or unicodedata.category(c).startswith("M") or c in _KEPT else " "
         for c in text
-    ).split())
+    ).split()).translate(_BACK)
 
 
 def edge_positions(count: int, first: int, last: int) -> list[int]:

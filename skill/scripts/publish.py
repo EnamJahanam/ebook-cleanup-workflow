@@ -23,6 +23,13 @@ def _linked(path: Path):
     return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0) & 1024)
 
 
+def stage_paths(target: Path) -> list[Path]:
+    """The longest paths staged_copy and the metadata writers create for target, with a stand-in random part."""
+    folder = target.parent / (STAGE_PREFIX + "x" * 8)       # mkdtemp adds eight characters
+    # The writers' temporary file, .tag-xxxxxxxx.tmp, is shorter than the marker.
+    return [folder / target.name, folder / STAGE_MARKER]
+
+
 class Stage:
     """A private staging directory holding its marker and one expected file."""
 
