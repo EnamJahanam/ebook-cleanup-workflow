@@ -8,6 +8,7 @@ import apply, archive_done, audit_done, build_manifest, inventory, preview, rend
 from comic_archive import open_archive
 from comic_info import CONVERTED, read_tag
 from run_state import approved_plan, load_config
+from test_cli import closed_to_others, share
 from test_comic_archive import cbz, no_tool, picture, stored_rar
 from test_review_regressions import Run, call, read
 from test_title_check import edit, previewed
@@ -113,6 +114,7 @@ def published(run):
     return run.src.parent.parent / "Output" / "Comics" / "Saga - Issue 012 (2016).cbz"
 
 def test_a_cbz_is_cleaned_tagged_archived_and_audited(tmp_path):
+    share(tmp_path)
     pages = [(f"p{n}.png", picture((n, n, n))) for n in range(1, 6)]
     old = b"<ComicInfo><Series>Old</Series><Summary>Kept.</Summary></ComicInfo>"
     run = ComicRun(tmp_path, "r", entries=[*pages, ("art/ComicInfo.xml", b"inner"), ("ComicInfo.xml", old)])
@@ -127,6 +129,7 @@ def test_a_cbz_is_cleaned_tagged_archived_and_audited(tmp_path):
                                      "Writer": "Brian K. Vaughan", "Publisher": "Image Comics"}
     assert read(run.audit)["problems"] == [] and read(run.rep)[0]["outcome"] == "verified"
     assert sorted(path.name for path in published(run).parent.iterdir()) == ["Saga - Issue 012 (2016).cbz"]
+    assert closed_to_others(tmp_path) == []
 
 def test_a_cbr_becomes_a_cbz_and_the_original_is_archived(tmp_path, monkeypatch):
     monkeypatch.setattr(rarfile, "tool_setup", no_tool)

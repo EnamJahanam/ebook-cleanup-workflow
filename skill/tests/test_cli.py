@@ -32,6 +32,27 @@ def write(path, content):
     path.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
 
 
+def share(folder):
+    """Let every account read folder. On Linux an ordinary new folder already does."""
+    if os.name == "nt":
+        subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:(OI)(CI)R"], check=True, capture_output=True)
+
+
+def closed_to_others(folder):
+    """What lies in a shared folder without the access that an ordinary new file or folder gets there."""
+    plain = folder / "plain"
+    plain.mkdir()
+    (plain / "file").touch()
+    if os.name != "nt":
+        modes = {True: plain.stat().st_mode, False: (plain / "file").stat().st_mode}
+        return [str(path) for path in folder.rglob("*") if path.stat().st_mode != modes[path.is_dir()]]
+    # icacls saves a name and its access list on alternating lines. WD is every account.
+    subprocess.run(["icacls", str(folder), "/save", str(plain / "file"), "/t"], check=True, capture_output=True)
+    lines = (plain / "file").read_text(encoding="utf-16-le").splitlines()
+    assert len(lines) > 6       # more than folder, plain and its file
+    return [name for name, rules in zip(lines[::2], lines[1::2]) if ";;;WD)" not in rules]
+
+
 def pdf(path, label):
     with pymupdf.open() as doc:
         doc.new_page().insert_text((30, 40), label)
@@ -97,6 +118,7 @@ def approve(tmp_path, batch, mode="archive"):
 @pytest.mark.parametrize("mode", ["archive", "retain"])
 def test_mixed_batch_round_trip(tmp_path, batch, mode):
     source, output, done, run, original = batch
+    share(tmp_path)
     manifest = approve(tmp_path, batch, mode)
     verification = run / "verify_report.json"
     cli(tmp_path, "apply", manifest, "--run-dir", run, "--dry-run")
@@ -129,6 +151,8 @@ def test_mixed_batch_round_trip(tmp_path, batch, mode):
         assert (source / "東京.pdf").read_bytes() == original["東京.pdf"]
         assert (done / "東京.pdf").read_bytes() == original["東京.pdf"]
         cli(tmp_path, "audit_done", manifest, verification, "--run-dir", run)
+    assert closed_to_others(tmp_path) == []     # with the restored book still in place
+    if mode == "archive":
         pdf(source / "replacement.pdf", "a different book")
         (source / "replacement.pdf").replace(source / "東京.pdf")
         cli(tmp_path, "recover", "restore", "--run-dir", run, "--src", "東京.pdf", "--execute", code=1)

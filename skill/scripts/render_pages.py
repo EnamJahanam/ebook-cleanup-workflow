@@ -11,7 +11,6 @@ import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import PIL
 import pymupdf as fitz
@@ -20,6 +19,7 @@ from PIL import Image
 from comic_archive import open_archive
 from common import COMIC_FORMATS, announce, edge_positions, load_json, save_json, sha256_file
 from preflight import library_path
+from publish import temp_path
 
 BAD_RATIO = 0.05
 MIN_TEXT = 20
@@ -221,8 +221,7 @@ def _save_preview(page, path: Path, dpi: int) -> None:
 def _write_png(save, path: Path) -> None:
     """Write through a temporary file in the same folder, so a picture is never left half written."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, prefix=".render-", suffix=".png", delete=False) as stream:
-        temporary = Path(stream.name)
+    temporary = temp_path(path.parent, ".render-", ".png")
     try:
         save(temporary)
         temporary.replace(path)

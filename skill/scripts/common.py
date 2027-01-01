@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import sys
-from tempfile import NamedTemporaryFile
 import re
 import unicodedata
 from pathlib import Path
@@ -25,22 +24,16 @@ def load_json(path: Path):
 
 
 def save_text(text: str, path: Path) -> None:
-    from publish import sync_directory
+    from publish import sync_directory, temp_path
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                            prefix=".pdf-cleanup-", delete=False) as stream:
-        temp = Path(stream.name)
-        try:
+    temp = temp_path(path.parent, ".pdf-cleanup-")
+    try:
+        with temp.open("x", encoding="utf-8") as stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        except BaseException:
-            stream.close()
-            temp.unlink(missing_ok=True)
-            raise
-    try:
         temp.replace(path)
         sync_directory(path.parent)
     finally:

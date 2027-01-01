@@ -9,7 +9,7 @@ from apply import apply_manifest
 from comic_archive import open_archive, write_cbz
 from comic_info import planned_tags, write_tag
 from test_comic_archive import cbz, no_tool, picture, stored_rar
-from verify import verify_file, verify_manifest
+from verify import _compare_pdf_pages, verify_file, verify_manifest
 
 
 def setup_clean(tmp_path):
@@ -201,6 +201,64 @@ def test_pdf_middle_pages_cannot_be_swapped(tmp_path):
     assert not result["ok"]
     assert "page 2 rendering changed" in result["problems"]
     assert "page 3 text layer changed" in result["problems"]
+
+
+RED, BLUE = bytes([255, 0, 0, 128, 0, 0]), bytes([0, 0, 255, 0, 0, 128])
+
+
+def _pictures(path, *palettes):
+    """One page per (number, colours): a picture that keeps its colours in the spare object of that number."""
+    with fitz.open() as doc:
+        spare = [doc.get_new_xref() for _ in range(3)]
+        for index, (number, colours) in enumerate(palettes):
+            image = fitz.Pixmap(fitz.csGRAY, 2, 1, bytes([index, 1 - index]), False)
+            xref = doc.new_page(width=100, height=100).insert_image(fitz.Rect(10, 10, 90, 90), pixmap=image)
+            doc.update_object(spare[number], "<<>>")
+            doc.update_stream(spare[number], colours, new=True)
+            doc.xref_set_key(xref, "ColorSpace", f"[/Indexed/DeviceRGB 1 {spare[number]} 0 R]")
+        doc.save(path)
+
+
+def _fonts(path, letter):
+    """A page whose font is written inside the page and names its letters in a separate object."""
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "A")
+        names = doc.get_new_xref()
+        doc.update_object(names, f"<</Type/Encoding/Differences[65/{letter}]>>")
+        doc.xref_set_key(page.xref, "Resources", "<</Font<</helv<</Type/Font/Subtype/Type1"
+                         f"/BaseFont/Helvetica/Encoding {names} 0 R>>>>>>")
+        doc.save(path)
+
+
+def _page_problems(before, after):
+    result = {"content_checks": {}, "problems": []}
+    _compare_pdf_pages(before, after, result)
+    return result["problems"]
+
+
+def test_pdf_renumbered_colours_are_not_a_change(tmp_path):
+    # Saving renumbers objects, so one number can mean different colours in the two open files.
+    before, after = tmp_path / "before.pdf", tmp_path / "after.pdf"
+    _pictures(before, (0, RED), (1, BLUE))
+    _pictures(after, (1, RED), (2, BLUE))
+    assert _page_problems(before, after) == []
+
+
+def test_pdf_changed_colours_are_found_when_the_numbers_match(tmp_path):
+    before, after = tmp_path / "before.pdf", tmp_path / "after.pdf"
+    _pictures(before, (0, RED))
+    _pictures(after, (0, BLUE))
+    assert _page_problems(before, after) == ["page 1 rendering changed"]
+
+
+def test_pdf_changed_font_is_found_when_the_numbers_match(tmp_path):
+    before, after = tmp_path / "before.pdf", tmp_path / "after.pdf"
+    for path, letter in ((before, "A"), (after, "B")):
+        _fonts(path, letter)
+        with fitz.open(path) as doc:
+            assert doc[0].get_text().strip() == letter
+    assert _page_problems(before, after) == ["page 1 rendering changed", "page 1 text layer changed"]
 
 
 def test_pdf_image_only_with_rotated_oversized_page(tmp_path):

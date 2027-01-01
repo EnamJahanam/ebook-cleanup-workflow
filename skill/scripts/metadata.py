@@ -18,6 +18,7 @@ import pymupdf as fitz
 
 from common import isbn13
 from epub_package import BLOCK_SIZE, DC_NS, NS, OPF_NS, EpubPackage, parse_xml
+from publish import temp_path
 
 INFO_FIELDS = {
     "title": "/Title", "author": "/Author", "subject": "/Subject", "keywords": "/Keywords",
@@ -168,9 +169,8 @@ def keyword_changes(before, after):
 
 def _sibling_temp(path: Path) -> Path:
     # The target name may already be as long as the system allows, so it is not part of this name.
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".tag-", suffix=".tmp",
-                                      delete=False) as stream:
-        return Path(stream.name)
+    # Only the name: pikepdf writes through a private temporary file of its own when the file already exists.
+    return temp_path(path.parent, ".tag-", ".tmp")
 
 
 def _pdf_document(path: Path):
