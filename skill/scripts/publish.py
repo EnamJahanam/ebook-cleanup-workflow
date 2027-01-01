@@ -6,7 +6,6 @@ import shutil
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import mkdtemp
 from uuid import uuid4
 
 STAGE_PREFIX = ".pdf-cleanup-"
@@ -23,15 +22,25 @@ def _linked(path: Path):
     return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0) & 1024)
 
 
+def temp_path(folder: Path, prefix: str, suffix: str = "") -> Path:
+    """An unused name in folder for a file or folder that is filled first, then moved or linked into place.
+
+    Deliberately not tempfile, which has no option for this: its files (Linux) and folders (Windows) open only
+    for their owner, and a book, record or report made in one stays closed to every other account. Only the name
+    is made here. Create it the ordinary way, so it gets the access of any new file in folder.
+    """
+    return folder / f"{prefix}{uuid4().hex[:8]}{suffix}"
+
+
 def stage_paths(target: Path) -> list[Path]:
     """The longest paths staged_copy and the metadata writers create for target, with a stand-in random part."""
-    folder = target.parent / (STAGE_PREFIX + "x" * 8)       # mkdtemp adds eight characters
+    folder = target.parent / (STAGE_PREFIX + "x" * 8)       # temp_path adds eight characters
     # The writers' temporary file, .tag-xxxxxxxx.tmp, is shorter than the marker.
     return [folder / target.name, folder / STAGE_MARKER]
 
 
 class Stage:
-    """A private staging directory holding its marker and one expected file."""
+    """A staging directory of its own, holding its marker and one expected file."""
 
     def __init__(self, folder: Path, leaf: str):
         self.folder, self.path = folder, folder / leaf
@@ -52,15 +61,16 @@ class Stage:
 
 @contextmanager
 def staged_copy(source: Path, target: Path, *, opened=None, closed=None, mtime_ns=None):
-    """Copy source into a new private stage beside target.
+    """Copy source into a new stage of its own beside target.
 
     opened(record) runs once the stage and its marker exist, before any data is copied.
     closed(stage_id) runs only after the stage was proven ours and removed.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
-    folder = Path(mkdtemp(prefix=STAGE_PREFIX, dir=target.parent))
+    folder = temp_path(target.parent, STAGE_PREFIX)
+    folder.mkdir()
     # Archive and restore never tag the staging copy. Keep it out of ebook
-    # discovery if the process stops before the private directory is removed.
+    # discovery if the process stops before the staging directory is removed.
     stage = Stage(folder, target.name if mtime_ns is None else "original.part")
     with (folder / STAGE_MARKER).open("xb") as marker:
         marker.write(stage.stage_id.encode("ascii"))

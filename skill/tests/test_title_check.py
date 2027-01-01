@@ -1209,9 +1209,7 @@ def test_stage_paths_are_the_ones_apply_creates(tmp_path):
     for name in ("b.pdf", "a much longer name than the marker.pdf"):
         target = tmp_path / "out" / name
         with publish.staged_copy(source, target) as stage:
-            temp = _sibling_temp(stage.path)
-            made = [*stage.path.parent.iterdir()]
-            temp.unlink()
+            made = [*stage.path.parent.iterdir(), _sibling_temp(stage.path)]
         assert max(len(str(path)) for path in made) == max(len(str(path)) for path in publish.stage_paths(target))
 
 

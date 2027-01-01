@@ -12,11 +12,10 @@ from datetime import datetime, timezone
 from importlib.metadata import version
 from uuid import uuid4
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from common import BOOK_FORMATS, FORMATS, iter_ebooks, load_json, save_json, sha256_file
 from preflight import resolved_roots, validate_batch
-from publish import publish_new
+from publish import publish_new, temp_path
 
 SCHEMA_VERSION = 2
 
@@ -138,13 +137,14 @@ def claim_output(output, run_id, digest):
     if not marker.exists():
         if any(output.iterdir()):
             raise ValueError("choose an empty dedicated output directory")
-        with TemporaryDirectory(prefix=".pdf-cleanup-claim-", dir=output.parent) as folder:
-            claim = Path(folder) / "owner.json"
+        claim = temp_path(output.parent, ".pdf-cleanup-claim-")
+        try:
             save_json(expected, claim)
-            try:
-                publish_new(claim, marker)
-            except FileExistsError:
-                pass
+            publish_new(claim, marker)
+        except FileExistsError:
+            pass
+        finally:
+            claim.unlink(missing_ok=True)
     if marker.is_symlink() or load_json(marker) != expected:
         raise ValueError("output directory is owned by a different cleanup")
 
@@ -204,10 +204,12 @@ def run_lock(directory):
 
 def save_once(record, path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".record-", dir=path.parent) as folder:
-        staged = Path(folder) / "record.json"
+    staged = temp_path(path.parent, ".record-")
+    try:
         save_json(record, staged)
         publish_new(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 class Events:

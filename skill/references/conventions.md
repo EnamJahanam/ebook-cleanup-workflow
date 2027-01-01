@@ -72,7 +72,7 @@ Audit evidence records the attempt ID, digest, event sequence and time. Regenera
 
 In retain mode `audit.json` lists the held files under `held`, which is not a problem and does not fail the audit. In archive mode they are listed under `unverified`, which does. A held original that is changed or gone fails the audit under `source_changed`. A held file that could not be read at inventory has no fingerprint, so the audit can check only that it is still there, not that its contents are the same.
 
-Archive and restore preserve the main file bytes and modification time. On Windows, named streams or enumeration failures block the move. File permissions, creation times, ownership and other filesystem attributes are outside this guarantee. Keep backups that preserve those properties if needed.
+Archive and restore preserve the main file bytes and modification time. On Windows, named streams or enumeration failures block the move. File permissions, creation times, ownership and other filesystem attributes are outside this guarantee. Keep backups that preserve those properties if needed. Every file the skill writes, cleaned and archived books included, gets the permissions of an ordinary new file in its folder. Earlier versions could leave files that only their owner can open. Those permissions can be corrected at any time, because the checks of a run do not look at them.
 
 ## Evidence fields
 

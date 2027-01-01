@@ -11,11 +11,10 @@ import os
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from common import load_json, save_json, sha256_file
 from preflight import check_components, checked_target, require_record_path
-from publish import publish_new, sync_directory
+from publish import publish_new, sync_directory, temp_path
 from run_state import load_config, run_directory, run_lock
 
 PREVIEW_PAGE = ("reports", "preview.html")
@@ -108,8 +107,8 @@ class Destination:
         """Call under the run lock for bound destinations."""
         target = self.target
         target.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".pdf-cleanup-", dir=target.parent) as folder:
-            staged = Path(folder) / "report"
+        staged = temp_path(target.parent, ".pdf-cleanup-")
+        try:
             with staged.open("x", encoding="utf-8", newline="") as stream:
                 stream.write(text)
                 stream.flush()
@@ -132,6 +131,8 @@ class Destination:
                 save_json({"run_id": self.run_id, "name": receipt_name(self.directory, target),
                            "sha256": digest, "producer": self.producer},
                           receipt_path(self.directory, target))
+        finally:
+            staged.unlink(missing_ok=True)
         return digest
 
 
