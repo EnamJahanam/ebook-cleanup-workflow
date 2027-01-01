@@ -111,6 +111,16 @@ def test_provider_conflict_stays_visible(field, expected):
     assert result["source"] == "googlebooks" and result["url"].startswith("https://")
 
 
+def test_a_provider_that_lists_only_some_of_the_authors_does_not_contradict_them():
+    def found(*printed):
+        return lookup_isbn("9780486248981", fetch=lambda _: GOOGLE, expected={"title": "Castles", "authors": printed})
+    partial = found("Sidney Toy", "Ann Lee")
+    assert partial["checks"] == {"title": "matched", "authors": "unconfirmed"}
+    assert partial["status"] == "unconfirmed" and partial["reason"] == "Provider lacks authors"
+    assert found("Sidney Toy")["status"] == "confirmed"
+    assert found("Ann Lee", "Bob Ray")["status"] == "contradiction"
+
+
 def test_provider_normalizes_title_authors_and_edition():
     data = deepcopy(GOOGLE)
     data["items"][0]["volumeInfo"]["edition"] = "Second Edition"
@@ -174,6 +184,19 @@ def test_title_and_authors_must_both_agree():
     assert compare_title(record, "Dune", ["Frank Herbert"]) == "confirmed"
     assert compare_title(record, "Dune", ["Brian Herbert"]) == "contradiction"
     assert compare_title(record, "Emma", ["Frank Herbert"]) == "no_match"
+
+
+def test_a_search_record_with_only_some_of_the_authors_is_unconfirmed():
+    printed = ["Sidney Toy", "Ann Lee"]
+    for listed, status in ((["Sidney Toy"], "unconfirmed"), (["Bob Ray"], "contradiction"), ([], "no_match")):
+        assert compare_title({"title": "Castles", "authors": listed}, "Castles", printed) == status
+    result = search_title("Castles", printed, fetcher(GOOGLE, {"docs": []}))
+    assert result["status"] == "unconfirmed"
+    assert result["matched_title"].startswith("Castles") and result["matched_authors"] == ["Sidney Toy"]
+    # A record without authors says nothing, so it may not hide one that names somebody else.
+    docs = [{"key": "/works/OL1W", "title": "Castles"},
+            {"key": "/works/OL2W", "title": "Castles", "author_name": ["Bob Ray"]}]
+    assert search_title("Castles", printed, fetcher({"items": []}, {"docs": docs}))["status"] == "contradiction"
 
 
 def test_a_confirmed_record_wins_over_a_contradiction():

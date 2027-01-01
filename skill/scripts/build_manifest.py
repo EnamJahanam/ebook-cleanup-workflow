@@ -210,7 +210,9 @@ def _add_identifiers(entry: dict, item: dict, ids: dict, lookups: dict) -> None:
         if len(values) > 1:
             entry["evidence"].append({"source": "document", "kind": kind, "status": "contradiction",
                                       "reason": "Multiple valid printed identifiers", "values": values})
-    if len(isbns) == 1 and not any(e.get("status") == "contradiction" for e in entry["evidence"]):
+    if any(e.get("status") == "contradiction" for e in entry["evidence"]):
+        return
+    if len(isbns) == 1:
         for finding in unique:
             if finding.get("kind") != "isbn" or finding["context_kind"] not in ("imprint", "unknown"):
                 continue
@@ -294,6 +296,8 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             entry["evidence"].append({"source": "embedded_metadata", "title": title,
                                       "author": author, "subject": subject})
         entry.update(title=title or stem, author=author)
+        # Before the early exits below, so that a review row shows its printed identifiers too.
+        _add_identifiers(entry, item, ids.get(src, {}), lookups)
         if error := meta.get("xmp_error"):
             entry["reason"] = f"Metadata cannot be written to this PDF: {error}"
             continue
@@ -312,7 +316,6 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
                 continue
             entry["authors"] = list(creators)
             entry["author"] = author = "; ".join(creators)
-        _add_identifiers(entry, item, ids.get(src, {}), lookups)
         if any(record.get("status") == "contradiction" for record in entry["evidence"]):
             entry.update(isbn="", issn=[], reason="Printed identifiers or edition evidence conflict")
             continue

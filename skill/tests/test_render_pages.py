@@ -437,6 +437,31 @@ def test_batch_page_merges_with_a_later_request(tmp_path):
     assert [p["page"] for p in load_json(render_record_path(out, "a.pdf"))["pages"]] == [1, 2, 3]
 
 
+def test_a_pdf_page_over_the_pixel_limit_is_drawn_at_the_highest_dpi_that_fits(tmp_path, monkeypatch):
+    from inventory import inventory_dir
+    from render_pages import render_inventory
+    monkeypatch.setattr(render_pages, "MAX_PIXELS", 5000)
+    source, out = library(tmp_path, pdfs=["a.pdf"], pages=2)
+    written, failures = render_inventory(inventory_dir(source), source, out)
+    assert failures == []
+    (width, height), _ = png_size(written[0])
+    assert width * height <= 5000
+    with Image.open(written[0]) as image, fitz.open(source / "a.pdf") as doc:
+        dpi = round(image.info["dpi"][0])               # the picture itself says how it was drawn
+        larger = doc[0].get_pixmap(dpi=dpi + 1)
+    assert dpi == 7 and (larger.width + 1) * (larger.height + 1) > 5000
+    # It stays in the batch's record, so a later page of the same book joins it.
+    render_pages.render_pages(source / "a.pdf", "2", out, source_path="a.pdf")
+    assert [p["page"] for p in load_json(render_record_path(out, "a.pdf"))["pages"]] == [1, 2]
+
+
+def test_a_pdf_page_over_the_limit_at_any_dpi_fails_by_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(render_pages, "MAX_PIXELS", 1)
+    source, out = library(tmp_path, pdfs=["a.pdf"])
+    with pytest.raises(ValueError, match="page 1 exceeds the preview pixel limit at any DPI"):
+        render_pages.render_pages(source / "a.pdf", "1", out)
+
+
 def test_batch_refuses_single_file_options(tmp_path):
     from test_review_regressions import call
     assert call(renderer, "--inventory", "i.json", "--source", tmp_path, "--pages", "1", "-o", tmp_path, expect=2)

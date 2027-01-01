@@ -21,6 +21,18 @@ def test_decision_change_invalidates_approval():
     assert plan_digest(plan) != plan_digest(dict(plan, entries=[{"dst": "B.pdf"}]))
 
 
+def test_a_run_folder_that_exists_is_refused_before_the_library_is_read(tmp_path, monkeypatch):
+    import inventory
+    from test_review_regressions import call
+    source, run = tmp_path / "source", tmp_path / "run"
+    source.mkdir()
+    run.mkdir()
+    monkeypatch.setattr(inventory, "inventory_dir", lambda *_: pytest.fail("the whole library was read first"))
+    _, printed = call(inventory, source, "--run-dir", run, "--output-root", tmp_path / "out",
+                      "--archive-mode", "retain", expect=2)
+    assert "the run folder already exists" in printed and list(run.iterdir()) == []
+
+
 def test_history_has_immutable_ordered_evidence(tmp_path):
     with run_lock(tmp_path):
         history = Events(tmp_path, "run", "plan")

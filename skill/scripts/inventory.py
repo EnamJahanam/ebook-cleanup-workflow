@@ -66,6 +66,9 @@ def main(argv=None) -> int:
             destination = args.run_dir / "inventory.json"
             if args.output and args.output.resolve() != destination.resolve():
                 raise ValueError("run inventory must be written to inventory.json")
+            if args.run_dir.exists():
+                raise ValueError(f"the run folder already exists: {args.run_dir}. Give a new path. "
+                                 "Inventory creates the folder.")
             entries = inventory_dir(source, (done,) if done else ())
             initialize(args.run_dir, source, output, done, args.archive_mode,
                        resolve_ebook_meta(args.ebook_meta))
