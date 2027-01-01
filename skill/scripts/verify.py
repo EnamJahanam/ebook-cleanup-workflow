@@ -61,15 +61,15 @@ def _text_digest(page) -> str:
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
-def _alone(fingerprint, page) -> str:
-    """Fingerprint a page without anything MuPDF cached from the other open PDF.
+def _alone(page) -> dict:
+    """Fingerprint a page without anything MuPDF cached from another page or from the other open PDF.
 
     MuPDF finds cached colours and fonts by object number and does not check which PDF the number belongs
     to. A page could take them from the other file, which reported changes that were not there and hid real
     ones. MuPDF fixed this after 1.28.7 (bugs 709849 and 709981), so no PyMuPDF up to 2.3 has the fix.
     """
     fitz.TOOLS.store_shrink(100)        # PyMuPDF's documented way to empty the cache
-    return fingerprint(page)
+    return {"rendering": _render_digest(page), "text layer": _text_digest(page)}
 
 
 def _compare_pdf_pages(src, dst, result):
@@ -89,10 +89,10 @@ def _compare_pdf_pages(src, dst, result):
                 result["problems"].append(f"page {number + 1} geometry or rotation changed")
                 continue
             page_evidence["geometry"] = "confirmed"
-            for name, fingerprint in (("rendering", _render_digest), ("text layer", _text_digest)):
-                first, second = _alone(fingerprint, before), _alone(fingerprint, after)
-                page_evidence[name] = {"before_sha256": first, "after_sha256": second}
-                if first != second:
+            first, second = _alone(before), _alone(after)
+            for name in first:
+                page_evidence[name] = {"before_sha256": first[name], "after_sha256": second[name]}
+                if first[name] != second[name]:
                     result["problems"].append(f"page {number + 1} {name} changed")
 
 

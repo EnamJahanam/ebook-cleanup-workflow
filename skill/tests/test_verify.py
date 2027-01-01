@@ -1,3 +1,4 @@
+from pathlib import Path
 import shutil
 import zipfile
 
@@ -261,6 +262,18 @@ def test_pdf_changed_font_is_found_when_the_numbers_match(tmp_path):
     assert _page_problems(before, after) == ["page 1 rendering changed", "page 1 text layer changed"]
 
 
+def test_pdf_cache_is_emptied_once_for_each_page_of_each_file(tmp_path, monkeypatch):
+    # Every time costs: a large font or picture that all pages share is then loaded again.
+    before, after, steps = tmp_path / "before.pdf", tmp_path / "after.pdf", []
+    for path in (before, after):
+        _pictures(path, (0, RED), (1, BLUE))
+    monkeypatch.setattr("verify._render_digest",
+                        lambda page: steps.append((Path(page.parent.name).stem, page.number)) or "")
+    monkeypatch.setattr(fitz.TOOLS, "store_shrink", steps.append)
+    assert _page_problems(before, after) == []
+    assert steps == [100, ("before", 0), 100, ("after", 0), 100, ("before", 1), 100, ("after", 1)]
+
+
 def _type3_font(doc, glyph):
     """A font of small drawings, without a name and without resources of its own. Browsers write such fonts."""
     font, letter = doc.get_new_xref(), doc.get_new_xref()
@@ -294,6 +307,21 @@ def test_pdf_new_object_number_of_a_font_without_a_name_is_not_a_change(tmp_path
     assert len(set(names)) == 2, names      # MuPDF names the font after its number, and the new file has new numbers
     result = verify_file(original, target, row)
     assert result["ok"], result["problems"]
+
+
+def test_pdf_changed_picture_is_found_in_a_font_that_borrows_it_from_the_page(tmp_path):
+    # MuPDF keeps the resources of the first page that used such a font, so every page needs an empty cache.
+    before, after = tmp_path / "before.pdf", tmp_path / "after.pdf"
+    for path, colours in ((before, (RED, BLUE)), (after, (RED, RED))):
+        with fitz.open() as doc:
+            font = _type3_font(doc, b"1000 0 d0 800 0 0 800 0 0 cm /Im Do")
+            for colour in colours:
+                page = doc.new_page(width=100, height=100)
+                image = page.insert_image(page.rect, pixmap=fitz.Pixmap(fitz.csRGB, 1, 1, colour[:3], False))
+                doc.xref_set_key(page.xref, "Resources", f"<</Font<</F {font} 0 R>>/XObject<</Im {image} 0 R>>>>")
+                doc.update_stream(page.get_contents()[0], b"BT /F 60 Tf 20 20 Td (a) Tj ET")
+            doc.save(path)
+    assert _page_problems(before, after) == ["page 2 rendering changed"]
 
 
 def test_pdf_image_only_with_rotated_oversized_page(tmp_path):
