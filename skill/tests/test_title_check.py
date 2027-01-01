@@ -1571,7 +1571,7 @@ def test_the_preview_page_shows_what_is_kept_and_not_written_escaped(tmp_path):
     page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")
     assert "<p>Written:<br>title: Dune</p>" in page
     assert "<p>Kept from the file:<br>author: &lt;b&gt;Ann&lt;/b&gt;</p>" in page and "<b>Ann" not in page
-    assert "<p>Not written:<br>date: 2016-03</p>" in page
+    assert "<p>Not written, kept only as a note in this run:<br>date: 2016-03</p>" in page
     edit(run, action="copy_only")
     previewed(run)
     page = (run.run / "reports" / "preview.html").read_text(encoding="utf-8")

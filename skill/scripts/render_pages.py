@@ -211,10 +211,13 @@ def _file_signature(path: Path) -> tuple[int, int, int, int]:
 
 
 def _save_preview(page, path: Path, dpi: int) -> None:
+    """The page at the DPI asked for, or at the highest lower one that keeps it within MAX_PIXELS."""
     dimensions = page.rect
-    if (math.ceil(dimensions.width * dpi / 72) + 1) * (math.ceil(dimensions.height * dpi / 72) + 1) > MAX_PIXELS:
-        raise ValueError(f"page {page.number + 1} exceeds the preview pixel limit at {dpi} DPI")
-    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False, annots=True)
+    fit = next((n for n in range(dpi, 0, -1) if (math.ceil(dimensions.width * n / 72) + 1)
+                * (math.ceil(dimensions.height * n / 72) + 1) <= MAX_PIXELS), None)
+    if fit is None:
+        raise ValueError(f"page {page.number + 1} exceeds the preview pixel limit at any DPI")
+    pix = page.get_pixmap(dpi=fit, colorspace=fitz.csRGB, alpha=False, annots=True)
     _write_png(pix.save, path)
 
 

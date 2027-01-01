@@ -348,11 +348,10 @@ def html_preview(record, run_dir=None):
         groups = row.get("effects")
         if groups is None:
             return ""
-        copied = row["action"] not in ("clean", "hold")
+        unwritten = {"clean": "Not written, kept only as a note in this run:", "hold": "Not written:"}.get(
+            row["action"], "Not written, the file is copied unchanged:")
         lines = []
-        for group, label in (("written", "Written:"), ("kept", "Kept from the file:"),
-                             ("not_written", "Not written, the file is copied unchanged:" if copied
-                              else "Not written:")):
+        for group, label in (("written", "Written:"), ("kept", "Kept from the file:"), ("not_written", unwritten)):
             values = "".join(f"<br>{escape(field)}: {escape(value)}"
                              for field, value in (groups.get(group) or {}).items())
             if values:

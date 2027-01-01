@@ -88,6 +88,34 @@ def test_printed_identifier_and_contradictory_lookup_are_both_shown():
     assert build_entries([blank], lookups=provider)[0]["isbn"] == ""
 
 
+@pytest.mark.parametrize("stored, reason", [
+    ({"authors": ["www.example.com"]}, "PDF Info and XMP name different creators"),
+    ({"xmp_error": "XMP metadata unreadable"}, "Metadata cannot be written to this PDF: XMP metadata unreadable"),
+])
+def test_a_pdf_sent_to_review_for_its_stored_metadata_still_shows_its_scanned_isbn(stored, reason):
+    item = inventoried("unix.pdf", meta={"title": "UNIX", "author": "Ann Lee", **stored})
+    found = {"kind": "isbn", "value": "9780486248981", "page": 8, "line": 2, "label": "ISBN",
+             "printed": "978-0-486-24898-1", "context": "Copyright 2013 ISBN 978-0-486-24898-1"}
+    row, = build_entries([item], {"unix.pdf": {"source_sha256": item["sha256"], "evidence": [found]}})
+    assert row["action"] == "review" and row["reason"] == reason
+    # The stored metadata says nothing about the ISBN, so it is judged as in any other book.
+    assert [(e["value"], e["page"], e["status"]) for e in row["evidence"] if e.get("kind") == "isbn"] == [
+        ("9780486248981", 8, "supported")]
+    assert row["isbn"] == "9780486248981"
+
+
+def test_conflicting_identifiers_are_not_proposed_when_the_stored_authors_disagree_too():
+    item = inventoried("unix.pdf", meta={"title": "UNIX", "author": "Ann Lee", "authors": ["www.example.com"]})
+    found = [{"kind": kind, "value": value, "page": 2, "line": line, "label": kind.upper(), "printed": value,
+              "context": f"Copyright 2013 {kind.upper()} {value}"}
+             for line, (kind, value) in enumerate((("isbn", "9780486248981"), ("isbn", "9780306406157"),
+                                                   ("issn", "0317-8471")))]
+    row, = build_entries([item], {"unix.pdf": {"source_sha256": item["sha256"], "evidence": found}})
+    assert row["reason"] == "PDF Info and XMP name different creators"
+    assert {e["value"] for e in row["evidence"] if "line" in e} == {"9780486248981", "9780306406157", "0317-8471"}
+    assert (row["isbn"], row["issn"]) == ("", [])
+
+
 def test_author_display_names_match_across_formats():
     pdf = inventoried("a.pdf", meta={"title": "Guide", "author": "Lee & Rivera"})
     epub = inventoried("b.epub", epub_meta={"title": ["Guide"], "creator": ["Lee", "Rivera"]})

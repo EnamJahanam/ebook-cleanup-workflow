@@ -81,7 +81,10 @@ def compare_record(record: dict, isbn: str, expected: dict | None = None) -> dic
          expected_edition_key == observed_edition_key),
     ):
         if supplied:
-            checks[field] = "matched" if agrees else ("contradiction" if observed else "unconfirmed")
+            # A catalogue often lists only the first author. That leaves the others open and contradicts none.
+            partial = field == "authors" and observed < supplied
+            checks[field] = "matched" if agrees else (
+                "contradiction" if observed and not partial else "unconfirmed")
     conflicting = [field for field, outcome in checks.items() if outcome == "contradiction"]
     if conflicting:
         return dict(decision, status="contradiction",
@@ -205,16 +208,17 @@ def lookup_isbn(value: str, fetch=_http_get_json, cache: dict | None = None, *,
 
 GOOGLEBOOKS_SEARCH = "https://www.googleapis.com/books/v1/volumes?"
 OPENLIBRARY_SEARCH = "https://openlibrary.org/search.json?"
-_TITLE_PRIORITY = {"unavailable": 0, "timeout": 1, "no_match": 2, "contradiction": 3, "confirmed": 4}
+_TITLE_PRIORITY = {"unavailable": 0, "timeout": 1, "no_match": 2, "contradiction": 3, "unconfirmed": 4, "confirmed": 5}
 
 
 def compare_title(record: dict, title: str, authors: list[str]) -> str:
-    """Return confirmed, contradiction or no_match for one catalogue record."""
+    """Return confirmed, unconfirmed, contradiction or no_match for one catalogue record."""
     wanted = {text_key(title), text_key(title.partition(": ")[0])} - {""}
     found = {text_key(record.get("title") or ""), text_key(record.get("main_title") or "")} - {""}
-    if not wanted & found:
+    printed, listed = _author_keys(authors), _author_keys(record.get("authors"))
+    if not wanted & found or not listed:
         return "no_match"
-    return "confirmed" if _author_keys(authors) == _author_keys(record.get("authors")) else "contradiction"
+    return "confirmed" if listed == printed else "unconfirmed" if listed < printed else "contradiction"
 
 
 def _openlibrary_records(data: dict) -> list[dict]:
@@ -261,7 +265,7 @@ def search_title(title: str, authors: list[str], fetch=_http_get_json) -> dict:
         attempts.append({"source": source, "url": url, "status": provider_best["status"]})
         if best is None or _TITLE_PRIORITY[provider_best["status"]] > _TITLE_PRIORITY[best["status"]]:
             best = provider_best
-    matched = best["status"] in {"confirmed", "contradiction"}
+    matched = best["status"] in {"confirmed", "unconfirmed", "contradiction"}
     return {"kind": "title_lookup", "status": best["status"], "title": title, "authors": list(authors),
             "source": best["source"], "url": best["url"],
             "matched_title": best.get("title") if matched else None,
