@@ -261,6 +261,41 @@ def test_pdf_changed_font_is_found_when_the_numbers_match(tmp_path):
     assert _page_problems(before, after) == ["page 1 rendering changed", "page 1 text layer changed"]
 
 
+def _type3_font(doc, glyph):
+    """A font of small drawings, without a name and without resources of its own. Browsers write such fonts."""
+    font, letter = doc.get_new_xref(), doc.get_new_xref()
+    doc.update_object(letter, "<<>>")
+    doc.update_stream(letter, glyph, new=True)
+    doc.update_object(font, "<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[.001 0 0 .001 0 0]"
+                      f"/CharProcs<</a {letter} 0 R>>/Encoding<</Differences[97/a]>>"
+                      "/FirstChar 97/LastChar 97/Widths[1000]>>")
+    return font
+
+
+def test_pdf_new_object_number_of_a_font_without_a_name_is_not_a_change(tmp_path):
+    from metadata import write_pdf_meta
+
+    original, target, row = tmp_path / "original.pdf", tmp_path / "target.pdf", {"title": "New title"}
+    with fitz.open() as doc:
+        page = doc.new_page(width=100, height=100)
+        font = _type3_font(doc, b"1000 0 d0 0 0 800 800 re f")
+        doc.xref_set_key(page.xref, "Resources", f"<</Font<</F {font} 0 R>>>>")
+        content = doc.get_new_xref()
+        doc.update_object(content, "<<>>")
+        doc.update_stream(content, b"BT /F 60 Tf 20 20 Td (a) Tj ET", new=True)
+        doc.xref_set_key(page.xref, "Contents", f"{content} 0 R")
+        doc.save(original)
+    shutil.copyfile(original, target)
+    write_pdf_meta(target, row)
+    names = []
+    for path in (original, target):
+        with fitz.open(path) as doc:
+            names += [span["font"] for span in doc[0].get_texttrace()]
+    assert len(set(names)) == 2, names      # MuPDF names the font after its number, and the new file has new numbers
+    result = verify_file(original, target, row)
+    assert result["ok"], result["problems"]
+
+
 def test_pdf_image_only_with_rotated_oversized_page(tmp_path):
     from metadata import write_pdf_meta
 

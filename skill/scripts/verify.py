@@ -55,7 +55,9 @@ def _render_digest(page) -> str:
 
 
 def _text_digest(page) -> str:
-    data = json.dumps(page.get_texttrace(), sort_keys=True, ensure_ascii=True)
+    # MuPDF calls a Type 3 font without a name "Type3 (12 0 R)". Saving a PDF can change that object number.
+    data = re.sub(r'"font": "Type3 \(\d+ 0 R\)"', '"font": "Type3"',
+                  json.dumps(page.get_texttrace(), sort_keys=True, ensure_ascii=True))
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
