@@ -22,6 +22,7 @@ def test_render_html_is_self_contained_and_escapes():
     assert "9780486248981" in html
     assert "2026-12-12" in html
     assert "verified" in html.lower()
+    assert "<th>Problem or reason</th>" in html     # a row without a problem shows its reason there
 
 
 def test_render_html_marks_failures():

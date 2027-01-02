@@ -284,6 +284,7 @@ def build_entries(inventory: list[dict], ids: dict | None = None, lookups: dict 
             continue
         if error := item.get("metadata_error") or item.get("error"):
             entry["reason"] = f"Unable to read document metadata: {error}"
+            _add_identifiers(entry, item, ids.get(src, {}), lookups)        # the scan may have read its pages
             continue
 
         meta = item.get("meta") or {}

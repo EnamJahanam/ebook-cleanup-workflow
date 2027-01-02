@@ -89,7 +89,8 @@ def compare_record(record: dict, isbn: str, expected: dict | None = None) -> dic
     if conflicting:
         return dict(decision, status="contradiction",
                     reason=f"Curated evidence conflicts with provider {', '.join(conflicting)}")
-    missing = [field for field, outcome in checks.items() if outcome == "unconfirmed"]
+    missing = ["some authors" if field == "authors" and observed_authors else field
+               for field, outcome in checks.items() if outcome == "unconfirmed"]
     if missing or not observed_title_keys:
         return dict(decision, status="unconfirmed",
                     reason=f"Provider lacks {' and '.join(missing or ['a title'])}")

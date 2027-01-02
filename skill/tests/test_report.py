@@ -11,6 +11,8 @@ def test_report_contains_sections_and_rows():
     assert "## Summary" in md and "## Renames" in md and "## Metadata changes" in md
     assert "a.pdf" in md and "Books/A.pdf" in md
     assert "old" in md and "verified" in md.lower()
+    # A row without a problem shows its reason there, so the heading must allow for both.
+    assert "| Original | Problem or reason |" in md
 
 def test_copy_does_not_count_as_tagged():
     from report import summarize

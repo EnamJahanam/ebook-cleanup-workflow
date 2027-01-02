@@ -217,6 +217,8 @@ def _save_preview(page, path: Path, dpi: int) -> None:
                 * (math.ceil(dimensions.height * n / 72) + 1) <= MAX_PIXELS), None)
     if fit is None:
         raise ValueError(f"page {page.number + 1} exceeds the preview pixel limit at any DPI")
+    if fit < dpi:
+        announce(f"{path}: drawn at {fit} DPI, {dpi} DPI is over the picture limit")
     pix = page.get_pixmap(dpi=fit, colorspace=fitz.csRGB, alpha=False, annots=True)
     _write_png(pix.save, path)
 

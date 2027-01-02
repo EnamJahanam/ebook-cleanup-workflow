@@ -437,7 +437,7 @@ def test_batch_page_merges_with_a_later_request(tmp_path):
     assert [p["page"] for p in load_json(render_record_path(out, "a.pdf"))["pages"]] == [1, 2, 3]
 
 
-def test_a_pdf_page_over_the_pixel_limit_is_drawn_at_the_highest_dpi_that_fits(tmp_path, monkeypatch):
+def test_a_pdf_page_over_the_pixel_limit_is_drawn_at_the_highest_dpi_that_fits(tmp_path, monkeypatch, capsys):
     from inventory import inventory_dir
     from render_pages import render_inventory
     monkeypatch.setattr(render_pages, "MAX_PIXELS", 5000)
@@ -450,9 +450,12 @@ def test_a_pdf_page_over_the_pixel_limit_is_drawn_at_the_highest_dpi_that_fits(t
         dpi = round(image.info["dpi"][0])               # the picture itself says how it was drawn
         larger = doc[0].get_pixmap(dpi=dpi + 1)
     assert dpi == 7 and (larger.width + 1) * (larger.height + 1) > 5000
-    # It stays in the batch's record, so a later page of the same book joins it.
+    assert capsys.readouterr().out == f"{written[0]}: drawn at 7 DPI, 150 DPI is over the picture limit\n"
+    # It stays in the batch's record, so a later page of the same book joins it. That one fits and needs no note.
+    monkeypatch.setattr(render_pages, "MAX_PIXELS", 10_000_000)
     render_pages.render_pages(source / "a.pdf", "2", out, source_path="a.pdf")
     assert [p["page"] for p in load_json(render_record_path(out, "a.pdf"))["pages"]] == [1, 2]
+    assert capsys.readouterr().out == ""
 
 
 def test_a_pdf_page_over_the_limit_at_any_dpi_fails_by_name(tmp_path, monkeypatch):
