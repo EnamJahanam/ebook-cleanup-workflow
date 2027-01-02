@@ -39,7 +39,7 @@ def render_html(manifest, inventory, verify_rows, audit, generated_at=None):
         f'<p>{counts["verified"]}/{len(rows)} outputs verified · {counts["isbn_added"]} ISBNs added</p>'
         + table(("Outcome", "Count"), sorted(counts.items()))
         + '<h2>Verification</h2>'
-        + table(("Source", "Output", "Outcome", "Original", "Problems"), verification)
+        + table(("Source", "Output", "Outcome", "Original", "Problem or reason"), verification)
         + '<h2>Metadata readback</h2>'
         + table(("File", "Field", "Before", "After", "Proposed", "Status"), changes)
         + table(("File", "Store", "Preserved", "Added", "Removed"), keyword_diffs(rows))

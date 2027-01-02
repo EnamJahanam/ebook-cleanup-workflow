@@ -155,7 +155,7 @@ def build_report(manifest, inventory, verify_rows, audit=None):
              f"- {counts['isbn_added']} ISBNs added and {counts['isbn_changed']} changed"]
     lines.extend(f"- {key.replace('_', ' ').capitalize()} {count}" for key, count in counts.items()
                  if key not in {"verified", "isbn_added", "isbn_changed"})
-    lines += ["", "## Verification", "", "| Source | Output | Status | Original | Problems |",
+    lines += ["", "## Verification", "", "| Source | Output | Status | Original | Problem or reason |",
               "|---|---|---|---|---|"]
     for row in rows:
         values = [row["src"], row["dst"], row["outcome"], row.get("original_status"), problem_text(row)]

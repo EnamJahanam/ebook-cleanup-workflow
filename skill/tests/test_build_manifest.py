@@ -89,11 +89,14 @@ def test_printed_identifier_and_contradictory_lookup_are_both_shown():
 
 
 @pytest.mark.parametrize("stored, reason", [
-    ({"authors": ["www.example.com"]}, "PDF Info and XMP name different creators"),
-    ({"xmp_error": "XMP metadata unreadable"}, "Metadata cannot be written to this PDF: XMP metadata unreadable"),
+    ({"meta": {"title": "UNIX", "author": "Ann Lee", "authors": ["www.example.com"]}},
+     "PDF Info and XMP name different creators"),
+    ({"meta": {"title": "UNIX", "author": "Ann Lee", "xmp_error": "XMP metadata unreadable"}},
+     "Metadata cannot be written to this PDF: XMP metadata unreadable"),
+    ({"metadata_error": "PDF is malformed"}, "Unable to read document metadata: PDF is malformed"),
 ])
 def test_a_pdf_sent_to_review_for_its_stored_metadata_still_shows_its_scanned_isbn(stored, reason):
-    item = inventoried("unix.pdf", meta={"title": "UNIX", "author": "Ann Lee", **stored})
+    item = inventoried("unix.pdf", **stored)
     found = {"kind": "isbn", "value": "9780486248981", "page": 8, "line": 2, "label": "ISBN",
              "printed": "978-0-486-24898-1", "context": "Copyright 2013 ISBN 978-0-486-24898-1"}
     row, = build_entries([item], {"unix.pdf": {"source_sha256": item["sha256"], "evidence": [found]}})

@@ -69,9 +69,11 @@ def main(argv=None) -> int:
             if args.run_dir.exists():
                 raise ValueError(f"the run folder already exists: {args.run_dir}. Give a new path. "
                                  "Inventory creates the folder.")
+            if args.archive_mode == "archive" and not done:
+                raise ValueError("archive mode requires an archive directory")
+            ebook_meta = resolve_ebook_meta(args.ebook_meta)
             entries = inventory_dir(source, (done,) if done else ())
-            initialize(args.run_dir, source, output, done, args.archive_mode,
-                       resolve_ebook_meta(args.ebook_meta))
+            initialize(args.run_dir, source, output, done, args.archive_mode, ebook_meta)
         else:
             if not args.output:
                 raise ValueError("--output or --run-dir is required")

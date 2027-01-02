@@ -116,9 +116,12 @@ def test_a_provider_that_lists_only_some_of_the_authors_does_not_contradict_them
         return lookup_isbn("9780486248981", fetch=lambda _: GOOGLE, expected={"title": "Castles", "authors": printed})
     partial = found("Sidney Toy", "Ann Lee")
     assert partial["checks"] == {"title": "matched", "authors": "unconfirmed"}
-    assert partial["status"] == "unconfirmed" and partial["reason"] == "Provider lacks authors"
+    assert partial["status"] == "unconfirmed" and partial["reason"] == "Provider lacks some authors"
     assert found("Sidney Toy")["status"] == "confirmed"
     assert found("Ann Lee", "Bob Ray")["status"] == "contradiction"
+    nameless = {"items": [{"volumeInfo": {**GOOGLE["items"][0]["volumeInfo"], "authors": []}}]}
+    assert parse_googlebooks(nameless, "9780486248981", {"title": "Castles", "authors": ["Ann Lee"]})["reason"] == (
+        "Provider lacks authors")
 
 
 def test_provider_normalizes_title_authors_and_edition():
